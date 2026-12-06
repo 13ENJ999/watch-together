@@ -34,11 +34,24 @@
     window.addEventListener('scroll', fit, { passive: true });
     // После поворота и выхода из полного экрана Safari досчитывает размеры с опозданием
     // и не всегда сообщает об этом — перемеряем ещё несколько раз.
+    // Боком сообщения прижаты к низу (margin-top: auto у первого). После поворота
+    // обратно Safari не пересчитывает этот отступ, и над чатом остаётся пустое место —
+    // дёргаем стиль, чтобы он пересчитал.
+    const relayoutMessages = () => {
+      const box = $('messages');
+      if (!box.firstElementChild) return;
+      const fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+      box.style.display = 'none';
+      void box.offsetHeight;
+      box.style.display = '';
+      box.scrollTop = box.scrollHeight - box.clientHeight - Math.max(0, fromBottom);
+    };
     const refit = () => {
       if (window.scrollY) window.scrollTo(0, 0);
       [50, 250, 600, 1200].forEach((t) => setTimeout(() => {
         if (window.scrollY) window.scrollTo(0, 0);
         fit();
+        relayoutMessages();
       }, t));
     };
     window.addEventListener('orientationchange', refit);
