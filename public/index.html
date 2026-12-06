@@ -11,6 +11,12 @@
   <meta property="og:image" content="/img/logo.png">
   <link rel="icon" type="image/png" href="/img/favicon.png">
   <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.json">
+  <!-- С экрана «Домой» сайт открывается как приложение, без панелей браузера -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Watch Together">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@800;900&display=swap">
@@ -23,6 +29,49 @@
     <p>Смотрите видео вместе с друзьями: синхронная пауза, перемотка и чат.</p>
     <a class="btn btn-primary btn-big" href="/new">Создать комнату</a>
     <p class="hint">После создания скопируй ссылку на комнату и отправь друзьям.</p>
+
+    <!-- Приложение с экрана «Домой» не открывает ссылки само — сюда можно вставить ссылку друга -->
+    <form class="join-link" id="joinLink">
+      <input id="joinUrl" type="text" autocomplete="off" enterkeyhint="go" placeholder="Ссылка на комнату друга">
+      <button class="btn" type="submit">Войти</button>
+    </form>
+    <p class="join-error hint" id="joinError" hidden>Не похоже на ссылку на комнату</p>
+    <div class="recent" id="recent" hidden>
+      <div class="section-title">Недавние комнаты</div>
+      <div class="recent-list" id="recentList"></div>
+    </div>
   </main>
+  <script>
+    (() => {
+      const form = document.getElementById('joinLink');
+      const input = document.getElementById('joinUrl');
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const v = input.value.trim();
+        const m = v.match(/\/r\/([a-z0-9_-]{1,64})/i) || v.match(/^([a-z0-9_-]{4,64})$/i);
+        if (!m) { document.getElementById('joinError').hidden = false; return; }
+        location.href = '/r/' + m[1];
+      });
+      input.addEventListener('input', () => { document.getElementById('joinError').hidden = true; });
+
+      let rooms = [];
+      try { rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]'); } catch (e) { /* пусто */ }
+      if (!rooms.length) return;
+      const list = document.getElementById('recentList');
+      rooms.slice(0, 5).forEach((r) => {
+        const a = document.createElement('a');
+        a.className = 'recent-item';
+        a.href = '/r/' + encodeURIComponent(r.id);
+        const t = document.createElement('span');
+        t.textContent = r.title || 'Комната ' + r.id;
+        const d = document.createElement('span');
+        d.className = 'hint';
+        d.textContent = new Date(r.at).toLocaleDateString('ru', { day: 'numeric', month: 'short' });
+        a.append(t, d);
+        list.append(a);
+      });
+      document.getElementById('recent').hidden = false;
+    })();
+  </script>
 </body>
 </html>

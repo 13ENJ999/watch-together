@@ -646,6 +646,10 @@
     });
   }
 
+  // Иконки рисуем сами: символы ↩ и ☺ телефоны превращают в эмодзи
+  const ICON_REPLY = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+  const ICON_REACT = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.75" r="1.25" fill="currentColor"/><circle cx="15" cy="9.75" r="1.25" fill="currentColor"/></svg>';
+
   function addMessage(m) {
     const box = $('messages');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -683,14 +687,14 @@
       btn.type = 'button';
       btn.className = 'reply-btn';
       btn.title = 'Ответить';
-      btn.textContent = '↩';
+      btn.innerHTML = ICON_REPLY;
       keepKeyboard(btn);
       btn.addEventListener('click', () => startReply(m));
       const rbtn = document.createElement('button');
       rbtn.type = 'button';
       rbtn.className = 'reply-btn react-btn';
       rbtn.title = 'Реакция';
-      rbtn.textContent = '☺';
+      rbtn.innerHTML = ICON_REACT;
       keepKeyboard(rbtn);
       rbtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -857,6 +861,12 @@
     $('joinOverlay').hidden = true;
     joined = true;
     socket.connect();
+    // Запоминаем комнату для списка «Недавние» на главной
+    try {
+      const rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]').filter((r) => r.id !== roomId);
+      rooms.unshift({ id: roomId, at: Date.now() });
+      localStorage.setItem('wt-rooms', JSON.stringify(rooms.slice(0, 10)));
+    } catch (err) { /* без истории */ }
     if (landscape.matches) enterFullscreen();
     // На телефоне не открываем клавиатуру сразу после входа
     if (matchMedia('(pointer: fine)').matches) chatInput.focus();

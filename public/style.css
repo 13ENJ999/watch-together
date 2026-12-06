@@ -97,6 +97,24 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .hero .hint { margin-top: 16px; }
 .btn-big { border-radius: 999px; box-shadow: 0 8px 24px rgba(238, 125, 51, .35); }
 
+.join-link { display: flex; gap: 8px; max-width: 360px; margin: 26px auto 0; }
+.hero .join-error { margin: 8px 0 0; color: var(--danger); }
+.recent { max-width: 360px; margin: 22px auto 0; text-align: left; }
+.recent-list { display: flex; flex-direction: column; gap: 6px; }
+.recent-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  text-decoration: none;
+}
+.recent-item:hover { border-color: var(--accent); }
+.recent-item .hint { margin: 0; font-size: 12px; }
+@media (max-width: 800px) { .join-link input { font-size: 16px; } }
+
 /* Комната */
 .topbar {
   display: flex;
@@ -206,7 +224,7 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .msg:hover { background: var(--panel-2); }
 .msg.swiping { user-select: none; -webkit-user-select: none; cursor: grabbing; background: var(--panel-2); }
 .msg.swiping::after {
-  content: '↩';
+  content: '';
   position: absolute;
   right: -34px;
   top: 50%;
@@ -214,10 +232,9 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
   width: 26px; height: 26px; line-height: 26px;
   text-align: center;
   border-radius: 50%;
-  background: var(--border);
-  color: var(--muted);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%238d96b3' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E") center / 15px no-repeat, var(--border);
 }
-.msg.swiping.armed::after { background: var(--accent); color: #fff; }
+.msg.swiping.armed::after { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E") center / 15px no-repeat, var(--accent); }
 .msg.liked { animation: liked .5s ease-out; }
 @keyframes liked { 30% { background: rgba(238, 125, 51, .35); } }
 .msg .author { color: var(--accent); }
@@ -252,6 +269,10 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
   border-radius: 6px;
 }
 .reply-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   position: absolute;
   top: 2px;
   right: 2px;
@@ -260,6 +281,8 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
   opacity: 0;
 }
 .react-btn { right: 28px; }
+/* На телефоне кнопки видны всегда — оставляем под них место, чтобы не налезали на время */
+@media (hover: none) { .msg:has(.react-btn) { padding-right: 60px; } }
 .msg:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
 .reply-btn:hover, .icon-btn:hover { color: var(--text); background: var(--border); }
 /* На сенсорных экранах наведения нет — кнопка ответа видна всегда */
