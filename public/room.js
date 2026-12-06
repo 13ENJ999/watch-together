@@ -8,11 +8,21 @@
   (() => {
     const vv = window.visualViewport;
     const root = document.documentElement.style;
+    // Высота без клавиатуры. innerHeight не годится: на части iPhone он сжимается вместе с ней.
+    let full = 0, width = 0;
     const fit = () => {
       if (vv) {
+        const w = Math.round(vv.width);
+        if (w !== width) { width = w; full = 0; } // повернули телефон
+        full = Math.max(full, vv.height);
         root.setProperty('--vvh', `${vv.height}px`);
         root.setProperty('--vv-top', `${vv.offsetTop}px`);
-        document.body.classList.toggle('kb', window.innerHeight - vv.height > 120);
+        const kb = full - vv.height > 120;
+        if (kb !== document.body.classList.contains('kb')) {
+          document.body.classList.toggle('kb', kb);
+          const box = $('messages');
+          if (kb) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        }
       }
       if (window.scrollX) window.scrollTo(0, window.scrollY);
     };

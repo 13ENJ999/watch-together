@@ -516,6 +516,15 @@ body.room {
   .player-wrap { flex: none; aspect-ratio: 16 / 9; min-height: 0; }
 }
 
+/* Открыта клавиатура: на экране только чат и поле ввода */
+@media (max-width: 800px) and (orientation: portrait) {
+  body.kb .topbar { display: none; }
+  /* Видео не display:none, а сжато в ноль — чтобы оно не прерывалось.
+     Если печатают ссылку на видео (фокус внутри), блок остаётся на месте. */
+  body.kb .stage:not(:focus-within) { height: 0; overflow: hidden; }
+  body.kb .stage:not(:focus-within) + .chat-toggle + .sidebar { padding-top: env(safe-area-inset-top); }
+}
+
 .chat-toggle { display: none; }
 
 /* ---------- Телефон боком: видео на весь экран, полупрозрачный чат поверх ---------- */
