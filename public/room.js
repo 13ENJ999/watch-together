@@ -8,8 +8,21 @@
   (() => {
     const vv = window.visualViewport;
     const root = document.documentElement.style;
+    const body = document.body;
+    const box = $('messages');
+    // Насколько переписка прокручена от низа, и вернуть её туда же несколько раз подряд:
+    // iPhone перестраивает страницу не сразу, а за несколько кадров.
+    // fb запоминаем при каждой прокрутке, а не в момент поворота: к тому времени
+    // окно чата уже поменяло размер и место потеряно.
+    let fb = 0;
+    box.addEventListener('scroll', () => {
+      fb = Math.max(0, box.scrollHeight - box.scrollTop - box.clientHeight);
+    }, { passive: true });
+    const restore = () => { box.scrollTop = box.scrollHeight - box.clientHeight - fb; };
+    const keepBottom = () => [0, 50, 150, 300, 600].forEach((t) => setTimeout(restore, t));
+    if (window.ResizeObserver) new ResizeObserver(restore).observe(box);
     // Высота без клавиатуры. innerHeight не годится: на части iPhone он сжимается вместе с ней.
-    let full = 0, width = 0;
+    let full = 0, width = 0, relaying = false;
     const fit = () => {
       if (vv) {
         const w = Math.round(vv.width);
@@ -20,10 +33,11 @@
         // Без клавиатуры страница всегда от верха экрана: после поворота iPhone
         // иногда оставляет старый сдвиг, и всё съезжает вниз.
         root.setProperty('--vv-top', `${kb ? vv.offsetTop : 0}px`);
-        if (kb !== document.body.classList.contains('kb')) {
-          document.body.classList.toggle('kb', kb);
-          const box = $('messages');
-          if (kb) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        if (!relaying && kb !== body.classList.contains('kb')) {
+          // Клавиатура открылась — к последнему сообщению; закрылась — остаёмся где были.
+          if (kb) fb = 0;
+          body.classList.toggle('kb', kb);
+          keepBottom();
         }
       }
       if (window.scrollX) window.scrollTo(0, window.scrollY);
@@ -32,30 +46,35 @@
     if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
     window.addEventListener('resize', fit);
     window.addEventListener('scroll', fit, { passive: true });
-    // После поворота и выхода из полного экрана Safari досчитывает размеры с опозданием
-    // и не всегда сообщает об этом — перемеряем ещё несколько раз.
-    // Боком сообщения прижаты к низу (margin-top: auto у первого). После поворота
-    // обратно Safari не пересчитывает этот отступ, и над чатом остаётся пустое место —
-    // дёргаем стиль, чтобы он пересчитал.
-    const relayoutMessages = () => {
-      const box = $('messages');
-      if (!box.firstElementChild) return;
-      const fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
-      box.style.display = 'none';
-      void box.offsetHeight;
-      box.style.display = '';
-      box.scrollTop = box.scrollHeight - box.clientHeight - Math.max(0, fromBottom);
+
+    // После поворота обратно Safari на iPhone оставляет раскладку кривой (пустое место
+    // над чатом), а открыть и закрыть клавиатуру — помогает. Делаем то же самое сами:
+    // на мгновение включаем раскладку «с клавиатурой» и возвращаем обычную.
+    const portrait = matchMedia('(orientation: portrait)');
+    const relayout = () => {
+      if (relaying || !portrait.matches || body.classList.contains('kb')) return;
+      relaying = true;
+      body.classList.add('kb');
+      // Таймер, а не кадры анимации: в фоне кадры не идут, и класс мог бы застрять.
+      setTimeout(() => {
+        body.classList.remove('kb');
+        relaying = false;
+        fit();
+        keepBottom();
+      }, 40);
     };
+    // Safari досчитывает размеры после поворота с опозданием и не всегда сообщает об этом.
     const refit = () => {
       if (window.scrollY) window.scrollTo(0, 0);
       [50, 250, 600, 1200].forEach((t) => setTimeout(() => {
         if (window.scrollY) window.scrollTo(0, 0);
         fit();
-        relayoutMessages();
+        restore();
       }, t));
+      [400, 1300].forEach((t) => setTimeout(relayout, t));
     };
     window.addEventListener('orientationchange', refit);
-    matchMedia('(orientation: portrait)').addEventListener('change', refit);
+    portrait.addEventListener('change', refit);
     document.addEventListener('fullscreenchange', refit);
     document.addEventListener('webkitfullscreenchange', refit);
   })();
@@ -707,21 +726,6 @@
   const ICON_REPLY = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
   const ICON_REACT = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.75" r="1.25" fill="currentColor"/><circle cx="15" cy="9.75" r="1.25" fill="currentColor"/></svg>';
 
-  // Когда окно чата меняет высоту (спряталась клавиатура, вернулось видео, поворот),
-  // держим на месте нижний край переписки — иначе чат «уезжает» к старым сообщениям.
-  (() => {
-    const box = $('messages');
-    let fromBottom = 0;
-    box.addEventListener('scroll', () => {
-      fromBottom = Math.max(0, box.scrollHeight - box.scrollTop - box.clientHeight);
-    }, { passive: true });
-    if (window.ResizeObserver) {
-      new ResizeObserver(() => {
-        box.scrollTop = box.scrollHeight - box.clientHeight - fromBottom;
-      }).observe(box);
-    }
-  })();
-
   function addMessage(m) {
     const box = $('messages');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -781,6 +785,8 @@
 
     box.append(div);
     if (nearBottom || mine) box.scrollTop = box.scrollHeight;
+    // Пересчитать, где мы относительно низа: переписка выросла, даже если не прокручивали
+    else box.dispatchEvent(new Event('scroll'));
 
     if (!m.system && !mine && document.hidden) {
       unread++;
