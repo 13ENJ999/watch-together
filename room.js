@@ -1,0 +1,923 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const roomId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
+  const socket = io({ autoConnect: false });
+
+  // Страница всегда ровно по видимой части экрана: на iPhone клавиатура сдвигает
+  // видимую область — подстраиваемся под неё, а любой сдвиг окна сразу возвращаем.
+  (() => {
+    const vv = window.visualViewport;
+    const root = document.documentElement.style;
+    const fit = () => {
+      if (vv) {
+        root.setProperty('--vvh', `${vv.height}px`);
+        root.setProperty('--vv-top', `${vv.offsetTop}px`);
+        document.body.classList.toggle('kb', window.innerHeight - vv.height > 120);
+      }
+      if (window.scrollX) window.scrollTo(0, window.scrollY);
+    };
+    fit();
+    if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
+    window.addEventListener('resize', fit);
+    window.addEventListener('scroll', fit, { passive: true });
+  })();
+
+  let myName = '';
+  let joined = false;
+  // id вкладки: по нему отличаем свои сообщения (имена у людей могут совпадать)
+  let myUid = sessionStorage.getItem('wt-uid');
+  if (!myUid) {
+    myUid = Math.random().toString(36).slice(2, 12);
+    sessionStorage.setItem('wt-uid', myUid);
+  }
+
+  // Состояние комнаты, как мы его знаем. position — позиция на момент `at` (performance.now()).
+  let state = { media: null, playing: false, position: 0, at: performance.now() };
+  let player = null;
+  let playerMediaKey = null;
+  let applyToken = 0;
+
+  // Локальный файл (режим «Свой файл»)
+  let localFile = null;
+  let localFileUrl = null;
+  let localFileFor = null; // ключ медиа, для которого файл выбран вручную
+
+  // Защита от «эха»: события плеера, вызванные нами самими, не отправляем на сервер
+  let suppressUntil = 0;
+  let lastSeekTarget = -10;
+  const suppress = () => { suppressUntil = performance.now() + 800; };
+
+  const expected = () =>
+    state.playing ? state.position + (performance.now() - state.at) / 1000 : state.position;
+  const mediaKey = (m) => (m ? `${m.type}:${m.src}` : null);
+
+  // ---------- Плееры ----------
+
+  class Html5Player {
+    constructor(container, src, h) {
+      const v = (this.el = document.createElement('video'));
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.src = src;
+      v.addEventListener('play', () => h.onPlay(v.currentTime));
+      v.addEventListener('pause', () => h.onPause(v.currentTime));
+      v.addEventListener('seeked', () => h.onSeek(v.currentTime));
+      v.addEventListener('error', () =>
+        h.onError('Не удалось загрузить видео. Проверь ссылку или формат: надёжнее всего работает .mp4 (H.264).'));
+      container.append(v);
+      this.ready = Promise.resolve();
+    }
+    play() { return this.el.play().then(() => true, () => false); }
+    pause() { this.el.pause(); }
+    seek(t) { this.el.currentTime = t; }
+    time() { return this.el.currentTime; }
+    paused() { return this.el.paused; }
+    destroy() {
+      this.el.pause();
+      this.el.removeAttribute('src');
+      this.el.load();
+      this.el.remove();
+    }
+  }
+
+  let ytApiPromise = null;
+  function loadYouTubeApi() {
+    if (!ytApiPromise) {
+      ytApiPromise = new Promise((resolve) => {
+        window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+        const s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        document.head.append(s);
+      });
+    }
+    return ytApiPromise;
+  }
+
+  class YouTubePlayer {
+    constructor(container, videoId, h) {
+      this.h = h;
+      this.container = container;
+      this.lastT = 0;
+      this.lastAt = performance.now();
+      this.ignoreJumpUntil = 0;
+      const div = document.createElement('div');
+      container.append(div);
+      this.ready = loadYouTubeApi().then((YT) => new Promise((resolve) => {
+        this.yt = new YT.Player(div, {
+          videoId,
+          width: '100%',
+          height: '100%',
+          playerVars: { playsinline: 1, rel: 0 },
+          events: {
+            onReady: () => resolve(),
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.PLAYING) h.onPlay(this.time());
+              else if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) h.onPause(this.time());
+            },
+            onError: () => h.onError('YouTube не даёт воспроизвести это видео здесь (возможно, автор запретил встраивание).'),
+          },
+        });
+      }));
+      // У YouTube API нет события перемотки — ловим «скачки» времени
+      this.timer = setInterval(() => this.checkJump(), 500);
+    }
+    checkJump() {
+      if (!this.yt || !this.yt.getCurrentTime) return;
+      const now = performance.now();
+      const t = this.time();
+      const playing = this.yt.getPlayerState() === 1;
+      const predicted = this.lastT + (playing ? (now - this.lastAt) / 1000 : 0);
+      if (Math.abs(t - predicted) > 2 && now > this.ignoreJumpUntil) this.h.onSeek(t);
+      this.lastT = t;
+      this.lastAt = now;
+    }
+    play() {
+      this.yt.playVideo();
+      return new Promise((r) => setTimeout(() => r(!this.paused()), 1500));
+    }
+    pause() { this.yt.pauseVideo(); }
+    seek(t) {
+      this.ignoreJumpUntil = performance.now() + 1500;
+      this.yt.seekTo(t, true);
+      this.lastT = t;
+      this.lastAt = performance.now();
+    }
+    time() { return (this.yt && this.yt.getCurrentTime && this.yt.getCurrentTime()) || 0; }
+    paused() {
+      const s = this.yt && this.yt.getPlayerState ? this.yt.getPlayerState() : -1;
+      return s !== 1 && s !== 3; // 1 — играет, 3 — буферизация
+    }
+    destroy() {
+      clearInterval(this.timer);
+      if (this.yt && this.yt.destroy) this.yt.destroy();
+      this.container.innerHTML = '';
+    }
+  }
+
+  // VK Видео: официальный JS API плеера (https://dev.vk.com/ru/widgets/video)
+  let vkApiPromise = null;
+  function loadVkApi() {
+    if (!vkApiPromise) {
+      vkApiPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://vk.ru/js/api/videoplayer.js';
+        s.onload = () => resolve(window.VK);
+        s.onerror = () => { vkApiPromise = null; reject(new Error('VK API')); };
+        document.head.append(s);
+      });
+    }
+    return vkApiPromise;
+  }
+
+  class VKPlayer {
+    // src: "oid_id" или "oid_id_hash"
+    constructor(container, src, h) {
+      this.h = h;
+      const [oid, id, hash] = src.split('_');
+      const iframe = (this.iframe = document.createElement('iframe'));
+      iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture;';
+      iframe.allowFullscreen = true;
+      iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(oid)}&id=${encodeURIComponent(id)}` +
+        (hash ? `&hash=${encodeURIComponent(hash)}` : '') + '&hd=3&js_api=1';
+      container.append(iframe);
+
+      this.st = { state: 'uninited', time: 0 };
+      this.stAt = performance.now();
+      this.ignoreJumpUntil = 0;
+
+      this.ready = loadVkApi().then((VK) => new Promise((resolve) => {
+        const vk = (this.vk = VK.VideoPlayer(iframe));
+        const upd = (s) => {
+          if (s && typeof s.time === 'number') {
+            this.st = s;
+            this.stAt = performance.now();
+          }
+        };
+        vk.on('inited', (s) => { upd(s); resolve(); });
+        vk.on('timeupdate', (s) => {
+          const predicted = this.time();
+          upd(s);
+          // У VK нет события перемотки — ловим «скачки» времени
+          if (Math.abs(this.st.time - predicted) > 2 && performance.now() > this.ignoreJumpUntil) {
+            h.onSeek(this.st.time);
+          }
+        });
+        vk.on('started', (s) => { upd(s); h.onPlay(this.time()); });
+        vk.on('resumed', (s) => { upd(s); h.onPlay(this.time()); });
+        vk.on('paused', (s) => { upd(s); h.onPause(this.time()); });
+        vk.on('ended', (s) => { upd(s); h.onPause(this.time()); });
+        vk.on('error', (s) => {
+          upd(s);
+          h.onError('VK не даёт воспроизвести это видео здесь. Возможно, оно закрытое или автор запретил встраивание — попробуй вставить код из кнопки «Экспортировать» в VK.');
+        });
+        // Подстраховка, если событие inited пришло раньше подписки
+        setTimeout(resolve, 8000);
+      }), () => h.onError('Не удалось загрузить плеер VK. Возможно, его блокирует браузер или расширение.'));
+    }
+    play() {
+      if (!this.vk) return Promise.resolve(false);
+      this.vk.play();
+      return new Promise((r) => setTimeout(() => r(!this.paused()), 3000));
+    }
+    pause() { if (this.vk) this.vk.pause(); }
+    seek(t) {
+      if (!this.vk) return;
+      this.ignoreJumpUntil = performance.now() + 2000;
+      this.vk.seek(t);
+      this.st = { ...this.st, time: t };
+      this.stAt = performance.now();
+    }
+    time() {
+      const playing = this.st.state === 'playing';
+      return this.st.time + (playing ? (performance.now() - this.stAt) / 1000 : 0);
+    }
+    paused() { return this.st.state !== 'playing'; }
+    destroy() {
+      if (this.vk && this.vk.destroy) this.vk.destroy();
+      this.iframe.remove();
+    }
+  }
+
+  // ---------- Синхронизация ----------
+
+  const handlers = {
+    onPlay: (t) => { $('unblock').hidden = true; onLocal('play', t); },
+    onPause: (t) => onLocal('pause', t),
+    onSeek: (t) => onLocal('seek', t),
+    onError: (msg) => showError(msg),
+  };
+
+  function onLocal(action, time) {
+    if (!state.media || !joined || performance.now() < suppressUntil) return;
+    if (action === 'play' && state.playing) return;
+    if (action === 'pause' && !state.playing) return;
+    if (action === 'seek' &&
+        (Math.abs(time - expected()) < 1.5 || Math.abs(time - lastSeekTarget) < 0.5)) return;
+
+    $('unblock').hidden = true;
+    if (action === 'play') state.playing = true;
+    if (action === 'pause') state.playing = false;
+    state.position = time;
+    state.at = performance.now();
+    socket.emit('control', { action, time });
+  }
+
+  async function applyState(s) {
+    const token = ++applyToken;
+    state = { media: s.media, playing: s.playing, position: s.position, at: performance.now() };
+    renderNowPlaying();
+    if (mediaKey(s.media) !== playerMediaKey) loadMedia(s.media);
+    if (!player) return;
+    await player.ready;
+    if (token !== applyToken) return;
+    syncPlayer(true);
+  }
+
+  function syncPlayer(force) {
+    if (!player || !state.media) return;
+    if (!player.paused()) $('unblock').hidden = true;
+    const target = expected();
+    const diff = Math.abs(player.time() - target);
+    if ((force && diff > 0.3) || diff > 1.5) {
+      suppress();
+      lastSeekTarget = target;
+      player.seek(target);
+    }
+    if (state.playing && player.paused()) {
+      suppress();
+      const p = player;
+      p.play().then((ok) => {
+        if (!ok && p === player && state.playing && p.paused()) $('unblock').hidden = false;
+      });
+    } else if (!state.playing && !player.paused()) {
+      suppress();
+      player.pause();
+    }
+  }
+
+  function loadMedia(m) {
+    if (player) player.destroy();
+    player = null;
+    $('player').innerHTML = '';
+    $('placeholder').hidden = !!m;
+    document.body.classList.toggle('no-media', !m);
+    $('filePrompt').hidden = true;
+    $('playerError').hidden = true;
+    $('unblock').hidden = true;
+    playerMediaKey = mediaKey(m);
+    if (!m) return;
+
+    if (m.type === 'youtube') {
+      player = new YouTubePlayer($('player'), m.src, handlers);
+    } else if (m.type === 'vk') {
+      player = new VKPlayer($('player'), m.src, handlers);
+    } else if (m.type === 'url') {
+      player = new Html5Player($('player'), m.src, handlers);
+    } else if (m.type === 'file') {
+      const haveFile = localFile && (localFile.name === m.src || localFileFor === playerMediaKey);
+      if (!haveFile) {
+        $('fileName').textContent = m.src;
+        $('filePrompt').hidden = false;
+        return;
+      }
+      player = new Html5Player($('player'), localFileUrl, handlers);
+    }
+  }
+
+  function useLocalFile(f) {
+    if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+    localFile = f;
+    localFileUrl = URL.createObjectURL(f);
+  }
+
+  // Каждые 3 секунды сверяемся с сервером и подтягиваемся, если разошлись
+  setInterval(() => {
+    if (!joined || !socket.connected || !state.media || !player) return;
+    const sentAt = performance.now();
+    const key = mediaKey(state.media);
+    socket.emit('sync', (s) => {
+      if (!s || mediaKey(s.media) !== key || mediaKey(state.media) !== key) return;
+      const halfRtt = (performance.now() - sentAt) / 2000;
+      state.playing = s.playing;
+      state.position = s.playing ? s.position + halfRtt : s.position;
+      state.at = performance.now();
+      syncPlayer(false);
+    });
+  }, 3000);
+
+  // ---------- Интерфейс ----------
+
+  function showError(msg) {
+    $('playerError').textContent = msg;
+    $('playerError').hidden = false;
+  }
+
+  function renderNowPlaying(note) {
+    const m = state.media;
+    $('nowPlaying').textContent = m ? `Сейчас: ${m.title}${note ? ' · ' + note : ''}` : (note || '');
+    $('skipBtn').hidden = !m;
+    $('skipTop').hidden = !m;
+    if (note && m) showToast(note);
+  }
+
+  let toastTimer = null;
+  function showToast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    t.classList.remove('fade');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      t.classList.add('fade');
+      toastTimer = setTimeout(() => { t.hidden = true; }, 400);
+    }, 2500);
+  }
+
+  function parseYouTube(raw) {
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.replace(/^www\.|^m\./, '');
+      if (host === 'youtu.be') return u.pathname.slice(1, 12) || null;
+      if (host.endsWith('youtube.com')) {
+        if (u.searchParams.get('v')) return u.searchParams.get('v');
+        const m = u.pathname.match(/\/(embed|shorts|live)\/([\w-]{11})/);
+        if (m) return m[2];
+      }
+    } catch (e) { /* не URL */ }
+    return null;
+  }
+
+  // Понимает: vkvideo.ru/video-1_2, vk.com/video-1_2, vk.com/...?z=video-1_2, клипы,
+  // а также ссылку video_ext.php или целый код iframe из кнопки «Экспортировать» (тогда берём и hash)
+  function parseVk(raw) {
+    const ext = raw.match(/video_ext\.php\?([^"'\s<>]+)/);
+    if (ext) {
+      const p = new URLSearchParams(ext[1].replace(/&amp;/g, '&'));
+      const oid = p.get('oid');
+      const id = p.get('id');
+      const hash = p.get('hash');
+      if (/^-?\d+$/.test(oid || '') && /^\d+$/.test(id || '')) {
+        return [oid, id, /^\w+$/.test(hash || '') ? hash : null].filter(Boolean).join('_');
+      }
+    }
+    const m = raw.match(/(?:vk\.com|vk\.ru|vkvideo\.ru)\/.*?(?:video|clip)(-?\d+)_(\d+)/i);
+    return m ? `${m[1]}_${m[2]}` : null;
+  }
+
+  $('mediaForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = $('mediaUrl').value.trim();
+    if (!url) return;
+    const yt = parseYouTube(url);
+    const vk = !yt && parseVk(url);
+    if (yt) {
+      socket.emit('media:set', { type: 'youtube', src: yt, title: `YouTube (${yt})` });
+    } else if (vk) {
+      socket.emit('media:set', { type: 'vk', src: vk, title: `VK Видео (${vk.split('_').slice(0, 2).join('_')})` });
+    } else if (/^https?:\/\//i.test(url)) {
+      let title = url;
+      try { title = decodeURIComponent(new URL(url).pathname.split('/').pop()) || url; } catch (err) { /* оставим url */ }
+      socket.emit('media:set', { type: 'url', src: url, title });
+    } else {
+      alert('Нужна ссылка, начинающаяся с http:// или https://');
+      return;
+    }
+    $('mediaUrl').value = '';
+    $('mediaUrl').blur();
+    document.body.classList.remove('show-media');
+  });
+
+  // Телефон: панель «поставить видео» и список участников открываются по кнопкам
+  $('addBtn').addEventListener('click', () => {
+    const open = document.body.classList.toggle('show-media');
+    document.body.classList.remove('show-users');
+    if (open) $('mediaUrl').focus();
+  });
+  $('usersBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.body.classList.toggle('show-users');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.users')) document.body.classList.remove('show-users');
+  });
+
+  $('fileInput').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    useLocalFile(f);
+    localFileFor = null;
+    socket.emit('media:set', { type: 'file', src: f.name, title: f.name });
+    document.body.classList.remove('show-media');
+  });
+
+  $('filePromptInput').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f || !state.media || state.media.type !== 'file') return;
+    useLocalFile(f);
+    localFileFor = mediaKey(state.media);
+    loadMedia(state.media);
+    if (player) player.ready.then(() => syncPlayer(true));
+  });
+
+  function askSkip() {
+    if (!state.media) return;
+    if (confirm(`Скипнуть «${state.media.title}» у всех?`)) socket.emit('media:skip');
+  }
+  $('skipBtn').addEventListener('click', askSkip);
+  $('skipTop').addEventListener('click', askSkip);
+
+  $('unblock').addEventListener('click', () => {
+    $('unblock').hidden = true;
+    syncPlayer(true);
+  });
+
+  $('copyLink').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      $('copyLabel').textContent = 'Скопировано!';
+      $('copyLink').classList.add('copied');
+    } catch (e) {
+      prompt('Скопируй ссылку:', location.href);
+    }
+    setTimeout(() => {
+      $('copyLabel').textContent = 'Скопировать ссылку';
+      $('copyLink').classList.remove('copied');
+    }, 1500);
+  });
+
+  // ---------- Чат ----------
+
+  const chatInput = $('chatInput');
+  let replyTo = null; // { id, name, text }
+  let unread = 0;
+  const baseTitle = document.title;
+
+  // Текст сообщения: ссылки делаем кликабельными (без innerHTML — защита от XSS)
+  function renderText(el, text) {
+    const re = /https?:\/\/[^\s<>"]+/g;
+    let last = 0;
+    let match;
+    while ((match = re.exec(text))) {
+      // не захватываем завершающую пунктуацию: "смотри https://x.ru/a."
+      const url = match[0].replace(/[.,!?;:)\]]+$/, '');
+      if (match.index > last) el.append(text.slice(last, match.index));
+      const a = document.createElement('a');
+      a.href = url;
+      a.textContent = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      el.append(a);
+      last = match.index + url.length;
+      re.lastIndex = last;
+    }
+    if (last < text.length) el.append(text.slice(last));
+  }
+
+  function flashMessage(id) {
+    const el = $('messages').querySelector(`[data-id="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.remove('flash');
+    void el.offsetWidth; // перезапуск анимации
+    el.classList.add('flash');
+  }
+
+  function startReply(m) {
+    replyTo = { id: m.id, name: m.name, text: m.text };
+    $('replyName').textContent = m.name;
+    $('replyText').textContent = m.text;
+    $('replyBar').hidden = false;
+    chatInput.focus();
+  }
+
+  function cancelReply() {
+    replyTo = null;
+    $('replyBar').hidden = true;
+  }
+
+  let reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+  let openPicker = null;
+
+  function closePicker() {
+    if (openPicker) openPicker.remove();
+    openPicker = null;
+  }
+  document.addEventListener('click', (e) => {
+    if (openPicker && !e.target.closest('.picker, .react-btn')) closePicker();
+  });
+
+  function showPicker(btn, m) {
+    closePicker();
+    const picker = document.createElement('div');
+    picker.className = 'picker';
+    reactionSet.forEach((emoji) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = emoji;
+      keepKeyboard(b);
+      b.addEventListener('click', () => {
+        socket.emit('react', { id: m.id, emoji });
+        closePicker();
+      });
+      picker.append(b);
+    });
+    btn.parentElement.append(picker);
+    openPicker = picker;
+  }
+
+  function renderReactions(div, m) {
+    if (div._m) div._m.reactions = m.reactions;
+    let box = div.querySelector('.reactions');
+    const entries = Object.entries(m.reactions || {});
+    if (!entries.length) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'reactions';
+      div.append(box);
+    }
+    box.innerHTML = '';
+    entries.forEach(([emoji, users]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'reaction' + (users.some((u) => u.uid === myUid) ? ' on' : '');
+      b.title = users.map((u) => u.name).join(', ');
+      b.textContent = `${emoji} ${users.length}`;
+      keepKeyboard(b);
+      b.addEventListener('click', () => socket.emit('react', { id: m.id, emoji }));
+      box.append(b);
+    });
+  }
+
+  function updateReactions({ id, reactions }) {
+    const div = $('messages').querySelector(`[data-id="${id}"]`);
+    if (div) renderReactions(div, { id, reactions });
+  }
+
+  // Жесты: двойной клик/тап — лайк, свайп (или перетаскивание мышью) влево — ответить
+  const SWIPE_DISTANCE = 60;
+  function enableGestures(div, m) {
+    let sx = 0, sy = 0, tracking = false, dragging = false, dx = 0, swiped = false;
+    let lastTap = 0;
+
+    const reset = () => {
+      div.classList.remove('swiping', 'armed');
+      div.style.transform = '';
+    };
+
+    div.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('a, button, .quote')) return;
+      tracking = true; dragging = false; dx = 0;
+      sx = e.clientX; sy = e.clientY;
+    });
+
+    div.addEventListener('pointermove', (e) => {
+      if (!tracking) return;
+      dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (!dragging) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { tracking = false; return; }
+        if (dx < -10 && Math.abs(dx) > Math.abs(dy)) {
+          dragging = true;
+          div.setPointerCapture(e.pointerId);
+          div.classList.add('swiping');
+          getSelection().removeAllRanges();
+        } else return;
+      }
+      const shift = Math.max(dx, -SWIPE_DISTANCE * 1.6);
+      div.style.transform = `translateX(${Math.min(0, shift)}px)`;
+      div.classList.toggle('armed', dx < -SWIPE_DISTANCE);
+    });
+
+    const end = (e) => {
+      if (!tracking) return;
+      tracking = false;
+      if (!dragging) return;
+      dragging = false;
+      swiped = true;
+      setTimeout(() => { swiped = false; }, 50);
+      const reply = e.type === 'pointerup' && dx < -SWIPE_DISTANCE;
+      reset();
+      if (reply) startReply(m);
+    };
+    div.addEventListener('pointerup', end);
+    div.addEventListener('pointercancel', end);
+
+    // Двойной клик/тап (свой счётчик: на телефонах dblclick ненадёжен)
+    div.addEventListener('click', (e) => {
+      if (swiped || e.target.closest('a, button, .quote')) return;
+      const now = Date.now();
+      if (now - lastTap < 350) {
+        lastTap = 0;
+        getSelection().removeAllRanges();
+        const mine = ((div._m.reactions || {})['❤️'] || []).some((u) => u.uid === myUid);
+        if (!mine) socket.emit('react', { id: m.id, emoji: '❤️' });
+        div.classList.remove('liked');
+        void div.offsetWidth;
+        div.classList.add('liked');
+      } else lastTap = now;
+    });
+  }
+
+  // Иконки рисуем сами: символы ↩ и ☺ телефоны превращают в эмодзи
+  const ICON_REPLY = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+  const ICON_REACT = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.75" r="1.25" fill="currentColor"/><circle cx="15" cy="9.75" r="1.25" fill="currentColor"/></svg>';
+
+  function addMessage(m) {
+    const box = $('messages');
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const mine = !m.system && m.uid === myUid;
+    const div = document.createElement('div');
+    div.className = 'msg' + (m.system ? ' system' : '') + (mine ? ' mine' : '');
+    if (m.id) div.dataset.id = m.id;
+
+    if (m.replyTo) {
+      const q = document.createElement('div');
+      q.className = 'quote';
+      const qn = document.createElement('b');
+      qn.textContent = m.replyTo.name;
+      q.append(qn, ' ', m.replyTo.text);
+      q.title = 'Перейти к сообщению';
+      q.addEventListener('click', () => flashMessage(m.replyTo.id));
+      div.append(q);
+    }
+
+    if (!m.system) {
+      const name = document.createElement('b');
+      name.className = 'author';
+      name.textContent = m.name;
+      div.append(name, ' ');
+    }
+    const text = document.createElement('span');
+    renderText(text, m.text);
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = new Date(m.ts).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    div.append(text, time);
+
+    if (!m.system && m.id) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'reply-btn';
+      btn.title = 'Ответить';
+      btn.innerHTML = ICON_REPLY;
+      keepKeyboard(btn);
+      btn.addEventListener('click', () => startReply(m));
+      const rbtn = document.createElement('button');
+      rbtn.type = 'button';
+      rbtn.className = 'reply-btn react-btn';
+      rbtn.title = 'Реакция';
+      rbtn.innerHTML = ICON_REACT;
+      keepKeyboard(rbtn);
+      rbtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (openPicker && openPicker.parentElement === div) closePicker();
+        else showPicker(rbtn, m);
+      });
+      div.append(btn, rbtn);
+      renderReactions(div, m);
+      div._m = m;
+      enableGestures(div, m);
+    }
+
+    box.append(div);
+    if (nearBottom || mine) box.scrollTop = box.scrollHeight;
+
+    if (!m.system && !mine && document.hidden) {
+      unread++;
+      document.title = `(${unread}) ${baseTitle}`;
+    }
+  }
+
+  // ---------- Телефон боком: видео на весь экран, чат поверх ----------
+
+  const landscape = matchMedia('(orientation: landscape) and (max-height: 520px)');
+  let chatBadgeCount = 0;
+  const chatCollapsed = () => landscape.matches && document.body.classList.contains('chat-hidden');
+
+  function setChatBadge(n) {
+    chatBadgeCount = n;
+    const b = $('chatBadge');
+    b.textContent = n > 99 ? '99+' : n;
+    b.hidden = !n;
+    if (n) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
+  }
+
+  $('chatToggle').addEventListener('click', () => {
+    const hidden = document.body.classList.toggle('chat-hidden');
+    if (hidden) chatInput.blur();
+    else {
+      setChatBadge(0);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    }
+  });
+
+  // Полноэкранный режим: браузер разрешает его только после касания,
+  // поэтому если при повороте не вышло — включаем на первое касание экрана.
+  let wantFullscreen = false;
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  function enterFullscreen() {
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req || fsElement()) { wantFullscreen = false; return; }
+    try {
+      const p = req.call(el, { navigationUI: 'hide' });
+      wantFullscreen = false;
+      if (p && p.catch) p.catch(() => { wantFullscreen = true; });
+    } catch (e) { wantFullscreen = true; }
+  }
+  function exitFullscreen() {
+    wantFullscreen = false;
+    if (!fsElement()) return;
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document).catch?.(() => {});
+  }
+  function onOrientation() {
+    if (landscape.matches) {
+      if (joined) enterFullscreen();
+    } else {
+      exitFullscreen();
+      if (chatBadgeCount) setChatBadge(0);
+    }
+  }
+  landscape.addEventListener('change', onOrientation);
+  document.addEventListener('pointerup', () => {
+    if (wantFullscreen && landscape.matches) enterFullscreen();
+  }, true);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      unread = 0;
+      document.title = baseTitle;
+    }
+  });
+
+  // «Печатает…»
+  const typers = new Map(); // name -> timeout
+  function renderTyping() {
+    const names = [...typers.keys()];
+    $('typing').textContent = !names.length ? ''
+      : names.length === 1 ? `${names[0]} печатает…`
+      : `${names.slice(0, -1).join(', ')} и ${names[names.length - 1]} печатают…`;
+  }
+  function setTyping({ name, typing }) {
+    clearTimeout(typers.get(name));
+    if (typing) typers.set(name, setTimeout(() => { typers.delete(name); renderTyping(); }, 5000));
+    else typers.delete(name);
+    renderTyping();
+  }
+
+  let typingSent = false;
+  let typingTimer = null;
+  function stopTyping() {
+    clearTimeout(typingTimer);
+    if (typingSent) socket.emit('typing', false);
+    typingSent = false;
+  }
+  chatInput.addEventListener('input', () => {
+    if (!chatInput.value.trim()) return stopTyping();
+    if (!typingSent) {
+      socket.emit('typing', true);
+      typingSent = true;
+    }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(stopTyping, 3000);
+  });
+
+  // Кнопка не должна забирать фокус у поля ввода — иначе на телефоне закрывается клавиатура
+  function keepKeyboard(btn) {
+    btn.addEventListener('pointerdown', (e) => e.preventDefault());
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+  }
+  keepKeyboard($('sendBtn'));
+  keepKeyboard($('replyCancel'));
+
+  $('replyCancel').addEventListener('click', () => {
+    cancelReply();
+    chatInput.focus();
+  });
+
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && replyTo) cancelReply();
+  });
+
+  function renderUsers(users) {
+    const list = $('userList');
+    list.innerHTML = '';
+    $('userCount').textContent = users.length;
+    users.forEach((u) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = u;
+      list.append(chip);
+    });
+  }
+
+  $('chatForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    chatInput.focus(); // держим клавиатуру открытой
+    const text = chatInput.value.trim();
+    if (!text) return;
+    socket.emit('chat', { text, replyTo: replyTo && replyTo.id });
+    chatInput.value = '';
+    typingSent = false; // сервер сам снимает «печатает» при отправке
+    clearTimeout(typingTimer);
+    cancelReply();
+  });
+
+  // Вход в комнату (клик заодно разрешает браузеру автозапуск видео со звуком)
+  $('nameInput').value = localStorage.getItem('wt-name') || '';
+  $('nameInput').focus();
+  $('joinForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    myName = $('nameInput').value.trim().slice(0, 32) || 'Гость';
+    localStorage.setItem('wt-name', myName);
+    $('joinOverlay').hidden = true;
+    joined = true;
+    socket.connect();
+    // Запоминаем комнату для списка «Недавние» на главной
+    try {
+      const rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]').filter((r) => r.id !== roomId);
+      rooms.unshift({ id: roomId, at: Date.now() });
+      localStorage.setItem('wt-rooms', JSON.stringify(rooms.slice(0, 10)));
+    } catch (err) { /* без истории */ }
+    if (landscape.matches) enterFullscreen();
+    // На телефоне не открываем клавиатуру сразу после входа
+    if (matchMedia('(pointer: fine)').matches) chatInput.focus();
+  });
+
+  // ---------- Сокет ----------
+
+  const reasonText = { play: '▶ запуск', pause: '⏸ пауза', seek: '⏩ перемотка', skip: '⏭ скип' };
+
+  socket.on('connect', () => {
+    $('status').classList.add('online');
+    socket.emit('join', { roomId, name: myName, uid: myUid });
+  });
+  socket.on('disconnect', () => $('status').classList.remove('online'));
+
+  socket.on('init', ({ state: s, messages, users, reactions }) => {
+    if (reactions) reactionSet = reactions;
+    $('messages').innerHTML = '';
+    messages.forEach(addMessage);
+    renderUsers(users);
+    applyState(s);
+  });
+
+  socket.on('state', (s) => {
+    applyState(s);
+    if (s.by && reasonText[s.reason]) renderNowPlaying(`${reasonText[s.reason]} — ${s.by}`);
+  });
+  socket.on('users', renderUsers);
+  socket.on('chat', (m) => {
+    addMessage(m);
+    if (!m.system && m.uid !== myUid && chatCollapsed()) setChatBadge(chatBadgeCount + 1);
+  });
+  socket.on('reactions', updateReactions);
+  socket.on('typing', setTyping);
+})();
