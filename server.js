@@ -12,7 +12,10 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
-app.use(express.static(path.join(__dirname, 'public')));
+// no-cache: телефон каждый раз сверяется с сервером и не держит старые файлы
+// (особенно приложение с экрана «Домой»)
+const noCache = (res) => res.setHeader('Cache-Control', 'no-cache');
+app.use(express.static(path.join(__dirname, 'public'), { setHeaders: noCache }));
 
 // Новая комната: /new -> редирект на /r/<id>
 app.get('/new', (req, res) => {
@@ -20,6 +23,7 @@ app.get('/new', (req, res) => {
 });
 
 app.get('/r/:roomId', (req, res) => {
+  noCache(res);
   res.sendFile(path.join(__dirname, 'public', 'room.html'));
 });
 
