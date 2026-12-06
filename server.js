@@ -121,7 +121,9 @@ io.on('connection', (socket) => {
     src = clean(src, 2000);
     if (!src) return;
     room.media = { type, src, title: clean(title, 200) || src };
-    room.playing = false;
+    // Новое видео сразу играет у всех. Кроме своего файла: его каждому
+    // сначала надо выбрать у себя, иначе первые секунды убегут вперёд.
+    room.playing = type !== 'file';
     room.position = 0;
     room.updatedAt = Date.now();
     io.to(room.id).emit('state', { ...snapshot(room), by: name, reason: 'media' });
