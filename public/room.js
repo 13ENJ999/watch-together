@@ -64,6 +64,7 @@
       }, 40);
     };
     // Safari досчитывает размеры после поворота с опозданием и не всегда сообщает об этом.
+    let relayoutTimer = 0;
     const refit = () => {
       if (window.scrollY) window.scrollTo(0, 0);
       [50, 250, 600, 1200].forEach((t) => setTimeout(() => {
@@ -71,7 +72,10 @@
         fit();
         restore();
       }, t));
-      [400, 1300].forEach((t) => setTimeout(relayout, t));
+      // Один раз, когда поворот уже закончился: refit вызывают сразу несколько событий,
+      // поэтому каждое новое откладывает перестройку заново, а не добавляет ещё одну.
+      clearTimeout(relayoutTimer);
+      relayoutTimer = setTimeout(relayout, 700);
     };
     window.addEventListener('orientationchange', refit);
     portrait.addEventListener('change', refit);
