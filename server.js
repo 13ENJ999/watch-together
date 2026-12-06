@@ -1,0 +1,161 @@
+const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const express = require('express');
+const { Server } = require('socket.io');
+
+const PORT = process.env.PORT || 3000;
+const HISTORY_LIMIT = 100;
+const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000; // пустая комната живёт 30 минут
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Новая комната: /new -> редирект на /r/<id>
+app.get('/new', (req, res) => {
+  res.redirect(`/r/${crypto.randomBytes(4).toString('hex')}`);
+});
+
+app.get('/r/:roomId', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'room.html'));
+});
+
+/**
+ * Состояние комнаты.
+ * media:    { type: 'youtube' | 'url' | 'file', src, title } | null
+ * playing:  идёт ли воспроизведение
+ * position: позиция (сек) на момент updatedAt
+ */
+const rooms = new Map();
+
+function getRoom(id) {
+  let room = rooms.get(id);
+  if (!room) {
+    room = {
+      id,
+      media: null,
+      playing: false,
+      position: 0,
+      updatedAt: Date.now(),
+      users: new Map(), // socket.id -> name
+      messages: [],
+      cleanupTimer: null,
+    };
+    rooms.set(id, room);
+  }
+  if (room.cleanupTimer) {
+    clearTimeout(room.cleanupTimer);
+    room.cleanupTimer = null;
+  }
+  return room;
+}
+
+function currentPosition(room) {
+  if (!room.playing) return room.position;
+  return room.position + (Date.now() - room.updatedAt) / 1000;
+}
+
+function snapshot(room) {
+  return {
+    media: room.media,
+    playing: room.playing,
+    position: currentPosition(room),
+  };
+}
+
+function userList(room) {
+  return [...room.users.values()];
+}
+
+function pushMessage(room, msg) {
+  room.messages.push(msg);
+  if (room.messages.length > HISTORY_LIMIT) room.messages.shift();
+  io.to(room.id).emit('chat', msg);
+}
+
+function systemMessage(room, text) {
+  pushMessage(room, { system: true, text, ts: Date.now() });
+}
+
+const clean = (s, max) => String(s ?? '').trim().slice(0, max);
+const validTime = (t) => Number.isFinite(t) && t >= 0 && t < 60 * 60 * 24;
+
+io.on('connection', (socket) => {
+  let room = null;
+  let name = null;
+
+  socket.on('join', ({ roomId, name: rawName } = {}) => {
+    const id = clean(roomId, 64);
+    if (!id || room) return;
+    name = clean(rawName, 32) || 'Гость';
+    room = getRoom(id);
+    room.users.set(socket.id, name);
+    socket.join(id);
+
+    socket.emit('init', {
+      state: snapshot(room),
+      messages: room.messages,
+      users: userList(room),
+    });
+    io.to(id).emit('users', userList(room));
+    systemMessage(room, `${name} зашёл в комнату`);
+  });
+
+  socket.on('media:set', ({ type, src, title } = {}) => {
+    if (!room) return;
+    if (!['youtube', 'url', 'file'].includes(type)) return;
+    src = clean(src, 2000);
+    if (!src) return;
+    room.media = { type, src, title: clean(title, 200) || src };
+    room.playing = false;
+    room.position = 0;
+    room.updatedAt = Date.now();
+    io.to(room.id).emit('state', { ...snapshot(room), by: name, reason: 'media' });
+    systemMessage(room, `${name} поставил: ${room.media.title}`);
+  });
+
+  // action: 'play' | 'pause' | 'seek'
+  socket.on('control', ({ action, time } = {}) => {
+    if (!room || !room.media || !validTime(time)) return;
+    if (action === 'play') room.playing = true;
+    else if (action === 'pause') room.playing = false;
+    else if (action !== 'seek') return;
+    room.position = time;
+    room.updatedAt = Date.now();
+    socket.to(room.id).emit('state', { ...snapshot(room), by: name, reason: action });
+  });
+
+  // Периодическая сверка: клиент спрашивает актуальное состояние
+  socket.on('sync', (ack) => {
+    if (room && typeof ack === 'function') ack(snapshot(room));
+  });
+
+  socket.on('chat', (text) => {
+    if (!room) return;
+    text = clean(text, 1000);
+    if (!text) return;
+    pushMessage(room, { name, text, ts: Date.now() });
+  });
+
+  socket.on('disconnect', () => {
+    if (!room) return;
+    room.users.delete(socket.id);
+    io.to(room.id).emit('users', userList(room));
+    systemMessage(room, `${name} вышел`);
+    if (room.users.size === 0) {
+      // Никого нет: ставим на паузу и удаляем комнату через какое-то время
+      room.position = currentPosition(room);
+      room.playing = false;
+      room.updatedAt = Date.now();
+      const r = room;
+      r.cleanupTimer = setTimeout(() => rooms.delete(r.id), EMPTY_ROOM_TTL_MS);
+    }
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Watch Together: http://localhost:${PORT}`);
+});

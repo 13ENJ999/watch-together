@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Комната · Watch Together</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="/">Watch Together</a>
+    <div class="room-info">
+      <span class="status" id="status" title="Соединение">●</span>
+      <button class="btn" id="copyLink">Скопировать ссылку</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main class="stage">
+      <form class="media-bar" id="mediaForm">
+        <input id="mediaUrl" type="text" autocomplete="off"
+               placeholder="Ссылка на YouTube или прямая ссылка на видео (.mp4, .webm)">
+        <button class="btn btn-primary" type="submit">Поставить</button>
+        <label class="btn" title="Каждый выбирает этот файл у себя на компьютере">
+          Свой файл
+          <input id="fileInput" type="file" accept="video/*,.mkv" hidden>
+        </label>
+      </form>
+
+      <div class="player-wrap" id="playerWrap">
+        <div class="placeholder" id="placeholder">
+          <p>Видео ещё не выбрано.</p>
+          <p class="hint">Вставь ссылку сверху или выбери файл с компьютера.</p>
+        </div>
+        <div class="file-prompt" id="filePrompt" hidden>
+          <p>Сейчас смотрим файл <b id="fileName"></b>.</p>
+          <p class="hint">Видео не передаётся через интернет: выбери этот же файл у себя.</p>
+          <label class="btn btn-primary">
+            Выбрать файл
+            <input id="filePromptInput" type="file" accept="video/*,.mkv" hidden>
+          </label>
+        </div>
+        <div class="player-error" id="playerError" hidden></div>
+        <div id="player"></div>
+        <button class="unblock" id="unblock" hidden>▶ Нажми, чтобы присоединиться к просмотру</button>
+      </div>
+      <div class="now-playing" id="nowPlaying"></div>
+    </main>
+
+    <aside class="sidebar">
+      <div class="users">
+        <div class="section-title">В комнате</div>
+        <div class="user-list" id="userList"></div>
+      </div>
+      <div class="chat">
+        <div class="messages" id="messages"></div>
+        <form class="chat-form" id="chatForm">
+          <input id="chatInput" type="text" autocomplete="off" maxlength="1000" placeholder="Сообщение…">
+          <button class="btn btn-primary" type="submit">➤</button>
+        </form>
+      </div>
+    </aside>
+  </div>
+
+  <div class="overlay" id="joinOverlay">
+    <form class="join-card" id="joinForm">
+      <h2>Как тебя зовут?</h2>
+      <input id="nameInput" type="text" maxlength="32" placeholder="Имя" autocomplete="nickname" required>
+      <button class="btn btn-primary" type="submit">Войти в комнату</button>
+    </form>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/room.js"></script>
+</body>
+</html>

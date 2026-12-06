@@ -1,0 +1,390 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const roomId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
+  const socket = io({ autoConnect: false });
+
+  let myName = '';
+  let joined = false;
+
+  // Состояние комнаты, как мы его знаем. position — позиция на момент `at` (performance.now()).
+  let state = { media: null, playing: false, position: 0, at: performance.now() };
+  let player = null;
+  let playerMediaKey = null;
+  let applyToken = 0;
+
+  // Локальный файл (режим «Свой файл»)
+  let localFile = null;
+  let localFileUrl = null;
+  let localFileFor = null; // ключ медиа, для которого файл выбран вручную
+
+  // Защита от «эха»: события плеера, вызванные нами самими, не отправляем на сервер
+  let suppressUntil = 0;
+  let lastSeekTarget = -10;
+  const suppress = () => { suppressUntil = performance.now() + 800; };
+
+  const expected = () =>
+    state.playing ? state.position + (performance.now() - state.at) / 1000 : state.position;
+  const mediaKey = (m) => (m ? `${m.type}:${m.src}` : null);
+
+  // ---------- Плееры ----------
+
+  class Html5Player {
+    constructor(container, src, h) {
+      const v = (this.el = document.createElement('video'));
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.src = src;
+      v.addEventListener('play', () => h.onPlay(v.currentTime));
+      v.addEventListener('pause', () => h.onPause(v.currentTime));
+      v.addEventListener('seeked', () => h.onSeek(v.currentTime));
+      v.addEventListener('error', () =>
+        h.onError('Не удалось загрузить видео. Проверь ссылку или формат: надёжнее всего работает .mp4 (H.264).'));
+      container.append(v);
+      this.ready = Promise.resolve();
+    }
+    play() { return this.el.play().then(() => true, () => false); }
+    pause() { this.el.pause(); }
+    seek(t) { this.el.currentTime = t; }
+    time() { return this.el.currentTime; }
+    paused() { return this.el.paused; }
+    destroy() {
+      this.el.pause();
+      this.el.removeAttribute('src');
+      this.el.load();
+      this.el.remove();
+    }
+  }
+
+  let ytApiPromise = null;
+  function loadYouTubeApi() {
+    if (!ytApiPromise) {
+      ytApiPromise = new Promise((resolve) => {
+        window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+        const s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        document.head.append(s);
+      });
+    }
+    return ytApiPromise;
+  }
+
+  class YouTubePlayer {
+    constructor(container, videoId, h) {
+      this.h = h;
+      this.container = container;
+      this.lastT = 0;
+      this.lastAt = performance.now();
+      this.ignoreJumpUntil = 0;
+      const div = document.createElement('div');
+      container.append(div);
+      this.ready = loadYouTubeApi().then((YT) => new Promise((resolve) => {
+        this.yt = new YT.Player(div, {
+          videoId,
+          width: '100%',
+          height: '100%',
+          playerVars: { playsinline: 1, rel: 0 },
+          events: {
+            onReady: () => resolve(),
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.PLAYING) h.onPlay(this.time());
+              else if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) h.onPause(this.time());
+            },
+            onError: () => h.onError('YouTube не даёт воспроизвести это видео здесь (возможно, автор запретил встраивание).'),
+          },
+        });
+      }));
+      // У YouTube API нет события перемотки — ловим «скачки» времени
+      this.timer = setInterval(() => this.checkJump(), 500);
+    }
+    checkJump() {
+      if (!this.yt || !this.yt.getCurrentTime) return;
+      const now = performance.now();
+      const t = this.time();
+      const playing = this.yt.getPlayerState() === 1;
+      const predicted = this.lastT + (playing ? (now - this.lastAt) / 1000 : 0);
+      if (Math.abs(t - predicted) > 2 && now > this.ignoreJumpUntil) this.h.onSeek(t);
+      this.lastT = t;
+      this.lastAt = now;
+    }
+    play() {
+      this.yt.playVideo();
+      return new Promise((r) => setTimeout(() => r(!this.paused()), 1500));
+    }
+    pause() { this.yt.pauseVideo(); }
+    seek(t) {
+      this.ignoreJumpUntil = performance.now() + 1500;
+      this.yt.seekTo(t, true);
+      this.lastT = t;
+      this.lastAt = performance.now();
+    }
+    time() { return (this.yt && this.yt.getCurrentTime && this.yt.getCurrentTime()) || 0; }
+    paused() {
+      const s = this.yt && this.yt.getPlayerState ? this.yt.getPlayerState() : -1;
+      return s !== 1 && s !== 3; // 1 — играет, 3 — буферизация
+    }
+    destroy() {
+      clearInterval(this.timer);
+      if (this.yt && this.yt.destroy) this.yt.destroy();
+      this.container.innerHTML = '';
+    }
+  }
+
+  // ---------- Синхронизация ----------
+
+  const handlers = {
+    onPlay: (t) => onLocal('play', t),
+    onPause: (t) => onLocal('pause', t),
+    onSeek: (t) => onLocal('seek', t),
+    onError: (msg) => showError(msg),
+  };
+
+  function onLocal(action, time) {
+    if (!state.media || !joined || performance.now() < suppressUntil) return;
+    if (action === 'play' && state.playing) return;
+    if (action === 'pause' && !state.playing) return;
+    if (action === 'seek' &&
+        (Math.abs(time - expected()) < 1.5 || Math.abs(time - lastSeekTarget) < 0.5)) return;
+
+    $('unblock').hidden = true;
+    if (action === 'play') state.playing = true;
+    if (action === 'pause') state.playing = false;
+    state.position = time;
+    state.at = performance.now();
+    socket.emit('control', { action, time });
+  }
+
+  async function applyState(s) {
+    const token = ++applyToken;
+    state = { media: s.media, playing: s.playing, position: s.position, at: performance.now() };
+    renderNowPlaying();
+    if (mediaKey(s.media) !== playerMediaKey) loadMedia(s.media);
+    if (!player) return;
+    await player.ready;
+    if (token !== applyToken) return;
+    syncPlayer(true);
+  }
+
+  function syncPlayer(force) {
+    if (!player || !state.media) return;
+    const target = expected();
+    const diff = Math.abs(player.time() - target);
+    if ((force && diff > 0.3) || diff > 1.5) {
+      suppress();
+      lastSeekTarget = target;
+      player.seek(target);
+    }
+    if (state.playing && player.paused()) {
+      suppress();
+      const p = player;
+      p.play().then((ok) => {
+        if (!ok && p === player && state.playing && p.paused()) $('unblock').hidden = false;
+      });
+    } else if (!state.playing && !player.paused()) {
+      suppress();
+      player.pause();
+    }
+  }
+
+  function loadMedia(m) {
+    if (player) player.destroy();
+    player = null;
+    $('player').innerHTML = '';
+    $('placeholder').hidden = !!m;
+    $('filePrompt').hidden = true;
+    $('playerError').hidden = true;
+    $('unblock').hidden = true;
+    playerMediaKey = mediaKey(m);
+    if (!m) return;
+
+    if (m.type === 'youtube') {
+      player = new YouTubePlayer($('player'), m.src, handlers);
+    } else if (m.type === 'url') {
+      player = new Html5Player($('player'), m.src, handlers);
+    } else if (m.type === 'file') {
+      const haveFile = localFile && (localFile.name === m.src || localFileFor === playerMediaKey);
+      if (!haveFile) {
+        $('fileName').textContent = m.src;
+        $('filePrompt').hidden = false;
+        return;
+      }
+      player = new Html5Player($('player'), localFileUrl, handlers);
+    }
+  }
+
+  function useLocalFile(f) {
+    if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+    localFile = f;
+    localFileUrl = URL.createObjectURL(f);
+  }
+
+  // Каждые 3 секунды сверяемся с сервером и подтягиваемся, если разошлись
+  setInterval(() => {
+    if (!joined || !socket.connected || !state.media || !player) return;
+    const sentAt = performance.now();
+    const key = mediaKey(state.media);
+    socket.emit('sync', (s) => {
+      if (!s || mediaKey(s.media) !== key || mediaKey(state.media) !== key) return;
+      const halfRtt = (performance.now() - sentAt) / 2000;
+      state.playing = s.playing;
+      state.position = s.playing ? s.position + halfRtt : s.position;
+      state.at = performance.now();
+      syncPlayer(false);
+    });
+  }, 3000);
+
+  // ---------- Интерфейс ----------
+
+  function showError(msg) {
+    $('playerError').textContent = msg;
+    $('playerError').hidden = false;
+  }
+
+  function renderNowPlaying(note) {
+    const m = state.media;
+    $('nowPlaying').textContent = m ? `Сейчас: ${m.title}${note ? ' · ' + note : ''}` : '';
+  }
+
+  function parseYouTube(raw) {
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.replace(/^www\.|^m\./, '');
+      if (host === 'youtu.be') return u.pathname.slice(1, 12) || null;
+      if (host.endsWith('youtube.com')) {
+        if (u.searchParams.get('v')) return u.searchParams.get('v');
+        const m = u.pathname.match(/\/(embed|shorts|live)\/([\w-]{11})/);
+        if (m) return m[2];
+      }
+    } catch (e) { /* не URL */ }
+    return null;
+  }
+
+  $('mediaForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = $('mediaUrl').value.trim();
+    if (!url) return;
+    const yt = parseYouTube(url);
+    if (yt) {
+      socket.emit('media:set', { type: 'youtube', src: yt, title: `YouTube (${yt})` });
+    } else if (/^https?:\/\//i.test(url)) {
+      let title = url;
+      try { title = decodeURIComponent(new URL(url).pathname.split('/').pop()) || url; } catch (err) { /* оставим url */ }
+      socket.emit('media:set', { type: 'url', src: url, title });
+    } else {
+      alert('Нужна ссылка, начинающаяся с http:// или https://');
+      return;
+    }
+    $('mediaUrl').value = '';
+  });
+
+  $('fileInput').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    useLocalFile(f);
+    localFileFor = null;
+    socket.emit('media:set', { type: 'file', src: f.name, title: f.name });
+  });
+
+  $('filePromptInput').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f || !state.media || state.media.type !== 'file') return;
+    useLocalFile(f);
+    localFileFor = mediaKey(state.media);
+    loadMedia(state.media);
+    if (player) player.ready.then(() => syncPlayer(true));
+  });
+
+  $('unblock').addEventListener('click', () => {
+    $('unblock').hidden = true;
+    syncPlayer(true);
+  });
+
+  $('copyLink').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      $('copyLink').textContent = 'Скопировано!';
+    } catch (e) {
+      prompt('Скопируй ссылку:', location.href);
+    }
+    setTimeout(() => { $('copyLink').textContent = 'Скопировать ссылку'; }, 1500);
+  });
+
+  // Чат
+  function addMessage(m) {
+    const box = $('messages');
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    const div = document.createElement('div');
+    div.className = 'msg' + (m.system ? ' system' : '') + (!m.system && m.name === myName ? ' mine' : '');
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = new Date(m.ts).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    if (!m.system) {
+      const name = document.createElement('b');
+      name.textContent = m.name;
+      div.append(name, ' ');
+    }
+    const text = document.createElement('span');
+    text.textContent = m.text;
+    div.append(text, time);
+    box.append(div);
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderUsers(users) {
+    const list = $('userList');
+    list.innerHTML = '';
+    users.forEach((u) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = u;
+      list.append(chip);
+    });
+  }
+
+  $('chatForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('chatInput').value.trim();
+    if (!text) return;
+    socket.emit('chat', text);
+    $('chatInput').value = '';
+  });
+
+  // Вход в комнату (клик заодно разрешает браузеру автозапуск видео со звуком)
+  $('nameInput').value = localStorage.getItem('wt-name') || '';
+  $('nameInput').focus();
+  $('joinForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    myName = $('nameInput').value.trim().slice(0, 32) || 'Гость';
+    localStorage.setItem('wt-name', myName);
+    $('joinOverlay').hidden = true;
+    joined = true;
+    socket.connect();
+    $('chatInput').focus();
+  });
+
+  // ---------- Сокет ----------
+
+  const reasonText = { play: 'включил', pause: 'поставил на паузу', seek: 'перемотал' };
+
+  socket.on('connect', () => {
+    $('status').classList.add('online');
+    socket.emit('join', { roomId, name: myName });
+  });
+  socket.on('disconnect', () => $('status').classList.remove('online'));
+
+  socket.on('init', ({ state: s, messages, users }) => {
+    $('messages').innerHTML = '';
+    messages.forEach(addMessage);
+    renderUsers(users);
+    applyState(s);
+  });
+
+  socket.on('state', (s) => {
+    applyState(s);
+    if (s.by && reasonText[s.reason]) renderNowPlaying(`${s.by} ${reasonText[s.reason]}`);
+  });
+  socket.on('users', renderUsers);
+  socket.on('chat', addMessage);
+})();
