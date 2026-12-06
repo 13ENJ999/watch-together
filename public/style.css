@@ -241,7 +241,9 @@ body.room {
   border-radius: 6px;
 }
 .msg { touch-action: pan-y; }
-.msg:hover { background: var(--panel-2); }
+/* Только для мыши: на телефоне :hover «залипает» после касания */
+@media (hover: hover) { .msg:hover { background: var(--panel-2); } }
+.msg { -webkit-tap-highlight-color: transparent; }
 .msg.swiping { user-select: none; -webkit-user-select: none; cursor: grabbing; background: var(--panel-2); }
 .msg.swiping::after {
   content: '';
@@ -303,8 +305,9 @@ body.room {
 .react-btn { right: 28px; }
 /* На телефоне кнопки видны всегда — оставляем под них место, чтобы не налезали на время */
 @media (hover: none) { .msg:has(.react-btn) { padding-right: 60px; } }
-.msg:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
-.reply-btn:hover, .icon-btn:hover { color: var(--text); background: var(--border); }
+.reply-btn:focus-visible { opacity: 1; }
+@media (hover: hover) { .msg:hover .reply-btn { opacity: 1; } }
+@media (hover: hover) { .reply-btn:hover, .icon-btn:hover { color: var(--text); background: var(--border); } }
 /* На сенсорных экранах наведения нет — кнопка ответа видна всегда */
 @media (hover: none) {
   .reply-btn { opacity: .7; }
@@ -575,7 +578,8 @@ body.room {
     text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
   }
   .messages > :first-child { margin-top: auto; }
-  .msg:hover, .msg.swiping { background: rgba(255, 255, 255, .08); }
+  .msg.swiping { background: rgba(255, 255, 255, .08); }
+  @media (hover: hover) { .msg:hover { background: rgba(255, 255, 255, .08); } }
   .msg.system { font-size: 12px; }
   .typing { padding-left: 18px; text-shadow: 0 1px 3px #000; }
   .reply-bar { margin-left: 14px; background: rgba(26, 34, 64, .8); }
