@@ -16,8 +16,10 @@
         if (w !== width) { width = w; full = 0; } // повернули телефон
         full = Math.max(full, vv.height);
         root.setProperty('--vvh', `${vv.height}px`);
-        root.setProperty('--vv-top', `${vv.offsetTop}px`);
         const kb = full - vv.height > 120;
+        // Без клавиатуры страница всегда от верха экрана: после поворота iPhone
+        // иногда оставляет старый сдвиг, и всё съезжает вниз.
+        root.setProperty('--vv-top', `${kb ? vv.offsetTop : 0}px`);
         if (kb !== document.body.classList.contains('kb')) {
           document.body.classList.toggle('kb', kb);
           const box = $('messages');
@@ -30,6 +32,19 @@
     if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
     window.addEventListener('resize', fit);
     window.addEventListener('scroll', fit, { passive: true });
+    // После поворота и выхода из полного экрана Safari досчитывает размеры с опозданием
+    // и не всегда сообщает об этом — перемеряем ещё несколько раз.
+    const refit = () => {
+      if (window.scrollY) window.scrollTo(0, 0);
+      [50, 250, 600, 1200].forEach((t) => setTimeout(() => {
+        if (window.scrollY) window.scrollTo(0, 0);
+        fit();
+      }, t));
+    };
+    window.addEventListener('orientationchange', refit);
+    matchMedia('(orientation: portrait)').addEventListener('change', refit);
+    document.addEventListener('fullscreenchange', refit);
+    document.addEventListener('webkitfullscreenchange', refit);
   })();
 
   let myName = '';
@@ -678,6 +693,21 @@
   // Иконки рисуем сами: символы ↩ и ☺ телефоны превращают в эмодзи
   const ICON_REPLY = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
   const ICON_REACT = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.75" r="1.25" fill="currentColor"/><circle cx="15" cy="9.75" r="1.25" fill="currentColor"/></svg>';
+
+  // Когда окно чата меняет высоту (спряталась клавиатура, вернулось видео, поворот),
+  // держим на месте нижний край переписки — иначе чат «уезжает» к старым сообщениям.
+  (() => {
+    const box = $('messages');
+    let fromBottom = 0;
+    box.addEventListener('scroll', () => {
+      fromBottom = Math.max(0, box.scrollHeight - box.scrollTop - box.clientHeight);
+    }, { passive: true });
+    if (window.ResizeObserver) {
+      new ResizeObserver(() => {
+        box.scrollTop = box.scrollHeight - box.clientHeight - fromBottom;
+      }).observe(box);
+    }
+  })();
 
   function addMessage(m) {
     const box = $('messages');
