@@ -4,11 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Комната · Watch Together</title>
+  <meta name="theme-color" content="#0f1326">
+  <link rel="icon" type="image/png" href="/img/favicon.png">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@800;900&display=swap">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
-    <a class="logo" href="/">Watch Together</a>
+    <a class="logo" href="/" title="На главную">
+      <img src="/img/favicon.png" alt="" width="34" height="34">
+      <span class="wordmark"><span class="wm-watch">watch</span> <span class="wm-together">together</span></span>
+    </a>
     <div class="room-info">
       <span class="status" id="status" title="Соединение">●</span>
       <button class="btn" id="copyLink">Скопировать ссылку</button>
@@ -29,6 +38,7 @@
 
       <div class="player-wrap" id="playerWrap">
         <div class="placeholder" id="placeholder">
+          <img class="placeholder-img" src="/img/emblem.png" alt="" width="512" height="489">
           <p>Видео ещё не выбрано.</p>
           <p class="hint">Вставь ссылку сверху или выбери файл с компьютера.</p>
         </div>
@@ -44,7 +54,10 @@
         <div id="player"></div>
         <button class="unblock" id="unblock" hidden>▶ Нажми, чтобы присоединиться к просмотру</button>
       </div>
-      <div class="now-playing" id="nowPlaying"></div>
+      <div class="now-row">
+        <div class="now-playing" id="nowPlaying"></div>
+        <button class="btn btn-small" id="skipBtn" type="button" title="Убрать текущее видео у всех" hidden>⏭ Скип</button>
+      </div>
     </main>
 
     <aside class="sidebar">
@@ -54,9 +67,18 @@
       </div>
       <div class="chat">
         <div class="messages" id="messages"></div>
+        <div class="typing" id="typing"></div>
+        <div class="reply-bar" id="replyBar" hidden>
+          <div class="reply-bar-text">
+            <span class="reply-bar-title">Ответ <b id="replyName"></b></span>
+            <span class="reply-bar-quote" id="replyText"></span>
+          </div>
+          <button class="icon-btn" id="replyCancel" type="button" title="Отменить ответ">✕</button>
+        </div>
         <form class="chat-form" id="chatForm">
-          <input id="chatInput" type="text" autocomplete="off" maxlength="1000" placeholder="Сообщение…">
-          <button class="btn btn-primary" type="submit">➤</button>
+          <input id="chatInput" type="text" autocomplete="off" maxlength="1000"
+                 placeholder="Сообщение…" enterkeyhint="send">
+          <button class="btn btn-primary" id="sendBtn" type="submit" aria-label="Отправить">➤</button>
         </form>
       </div>
     </aside>

@@ -5,6 +5,12 @@
 
   let myName = '';
   let joined = false;
+  // id вкладки: по нему отличаем свои сообщения (имена у людей могут совпадать)
+  let myUid = sessionStorage.getItem('wt-uid');
+  if (!myUid) {
+    myUid = Math.random().toString(36).slice(2, 12);
+    sessionStorage.setItem('wt-uid', myUid);
+  }
 
   // Состояние комнаты, как мы его знаем. position — позиция на момент `at` (performance.now()).
   let state = { media: null, playing: false, position: 0, at: performance.now() };
@@ -329,7 +335,8 @@
 
   function renderNowPlaying(note) {
     const m = state.media;
-    $('nowPlaying').textContent = m ? `Сейчас: ${m.title}${note ? ' · ' + note : ''}` : '';
+    $('nowPlaying').textContent = m ? `Сейчас: ${m.title}${note ? ' · ' + note : ''}` : (note || '');
+    $('skipBtn').hidden = !m;
   }
 
   function parseYouTube(raw) {
@@ -403,6 +410,11 @@
     if (player) player.ready.then(() => syncPlayer(true));
   });
 
+  $('skipBtn').addEventListener('click', () => {
+    if (!state.media) return;
+    if (confirm(`Скипнуть «${state.media.title}» у всех?`)) socket.emit('media:skip');
+  });
+
   $('unblock').addEventListener('click', () => {
     $('unblock').hidden = true;
     syncPlayer(true);
@@ -418,26 +430,168 @@
     setTimeout(() => { $('copyLink').textContent = 'Скопировать ссылку'; }, 1500);
   });
 
-  // Чат
+  // ---------- Чат ----------
+
+  const chatInput = $('chatInput');
+  let replyTo = null; // { id, name, text }
+  let unread = 0;
+  const baseTitle = document.title;
+
+  // Текст сообщения: ссылки делаем кликабельными (без innerHTML — защита от XSS)
+  function renderText(el, text) {
+    const re = /https?:\/\/[^\s<>"]+/g;
+    let last = 0;
+    let match;
+    while ((match = re.exec(text))) {
+      // не захватываем завершающую пунктуацию: "смотри https://x.ru/a."
+      const url = match[0].replace(/[.,!?;:)\]]+$/, '');
+      if (match.index > last) el.append(text.slice(last, match.index));
+      const a = document.createElement('a');
+      a.href = url;
+      a.textContent = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      el.append(a);
+      last = match.index + url.length;
+      re.lastIndex = last;
+    }
+    if (last < text.length) el.append(text.slice(last));
+  }
+
+  function flashMessage(id) {
+    const el = $('messages').querySelector(`[data-id="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.remove('flash');
+    void el.offsetWidth; // перезапуск анимации
+    el.classList.add('flash');
+  }
+
+  function startReply(m) {
+    replyTo = { id: m.id, name: m.name, text: m.text };
+    $('replyName').textContent = m.name;
+    $('replyText').textContent = m.text;
+    $('replyBar').hidden = false;
+    chatInput.focus();
+  }
+
+  function cancelReply() {
+    replyTo = null;
+    $('replyBar').hidden = true;
+  }
+
   function addMessage(m) {
     const box = $('messages');
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const mine = !m.system && m.uid === myUid;
     const div = document.createElement('div');
-    div.className = 'msg' + (m.system ? ' system' : '') + (!m.system && m.name === myName ? ' mine' : '');
-    const time = document.createElement('span');
-    time.className = 'time';
-    time.textContent = new Date(m.ts).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    div.className = 'msg' + (m.system ? ' system' : '') + (mine ? ' mine' : '');
+    if (m.id) div.dataset.id = m.id;
+
+    if (m.replyTo) {
+      const q = document.createElement('div');
+      q.className = 'quote';
+      const qn = document.createElement('b');
+      qn.textContent = m.replyTo.name;
+      q.append(qn, ' ', m.replyTo.text);
+      q.title = 'Перейти к сообщению';
+      q.addEventListener('click', () => flashMessage(m.replyTo.id));
+      div.append(q);
+    }
+
     if (!m.system) {
       const name = document.createElement('b');
+      name.className = 'author';
       name.textContent = m.name;
       div.append(name, ' ');
     }
     const text = document.createElement('span');
-    text.textContent = m.text;
+    renderText(text, m.text);
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = new Date(m.ts).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
     div.append(text, time);
+
+    if (!m.system && m.id) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'reply-btn';
+      btn.title = 'Ответить';
+      btn.textContent = '↩';
+      keepKeyboard(btn);
+      btn.addEventListener('click', () => startReply(m));
+      div.append(btn);
+      // На компьютере: двойной клик по сообщению — ответить
+      div.addEventListener('dblclick', (e) => {
+        if (e.target.closest('a, .quote')) return;
+        startReply(m);
+      });
+    }
+
     box.append(div);
-    if (nearBottom) box.scrollTop = box.scrollHeight;
+    if (nearBottom || mine) box.scrollTop = box.scrollHeight;
+
+    if (!m.system && !mine && document.hidden) {
+      unread++;
+      document.title = `(${unread}) ${baseTitle}`;
+    }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      unread = 0;
+      document.title = baseTitle;
+    }
+  });
+
+  // «Печатает…»
+  const typers = new Map(); // name -> timeout
+  function renderTyping() {
+    const names = [...typers.keys()];
+    $('typing').textContent = !names.length ? ''
+      : names.length === 1 ? `${names[0]} печатает…`
+      : `${names.slice(0, -1).join(', ')} и ${names[names.length - 1]} печатают…`;
+  }
+  function setTyping({ name, typing }) {
+    clearTimeout(typers.get(name));
+    if (typing) typers.set(name, setTimeout(() => { typers.delete(name); renderTyping(); }, 5000));
+    else typers.delete(name);
+    renderTyping();
+  }
+
+  let typingSent = false;
+  let typingTimer = null;
+  function stopTyping() {
+    clearTimeout(typingTimer);
+    if (typingSent) socket.emit('typing', false);
+    typingSent = false;
+  }
+  chatInput.addEventListener('input', () => {
+    if (!chatInput.value.trim()) return stopTyping();
+    if (!typingSent) {
+      socket.emit('typing', true);
+      typingSent = true;
+    }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(stopTyping, 3000);
+  });
+
+  // Кнопка не должна забирать фокус у поля ввода — иначе на телефоне закрывается клавиатура
+  function keepKeyboard(btn) {
+    btn.addEventListener('pointerdown', (e) => e.preventDefault());
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+  }
+  keepKeyboard($('sendBtn'));
+  keepKeyboard($('replyCancel'));
+
+  $('replyCancel').addEventListener('click', () => {
+    cancelReply();
+    chatInput.focus();
+  });
+
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && replyTo) cancelReply();
+  });
 
   function renderUsers(users) {
     const list = $('userList');
@@ -452,10 +606,14 @@
 
   $('chatForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = $('chatInput').value.trim();
+    chatInput.focus(); // держим клавиатуру открытой
+    const text = chatInput.value.trim();
     if (!text) return;
-    socket.emit('chat', text);
-    $('chatInput').value = '';
+    socket.emit('chat', { text, replyTo: replyTo && replyTo.id });
+    chatInput.value = '';
+    typingSent = false; // сервер сам снимает «печатает» при отправке
+    clearTimeout(typingTimer);
+    cancelReply();
   });
 
   // Вход в комнату (клик заодно разрешает браузеру автозапуск видео со звуком)
@@ -468,16 +626,17 @@
     $('joinOverlay').hidden = true;
     joined = true;
     socket.connect();
-    $('chatInput').focus();
+    // На телефоне не открываем клавиатуру сразу после входа
+    if (matchMedia('(pointer: fine)').matches) chatInput.focus();
   });
 
   // ---------- Сокет ----------
 
-  const reasonText = { play: 'включил', pause: 'поставил на паузу', seek: 'перемотал' };
+  const reasonText = { play: '▶ запуск', pause: '⏸ пауза', seek: '⏩ перемотка', skip: '⏭ скип' };
 
   socket.on('connect', () => {
     $('status').classList.add('online');
-    socket.emit('join', { roomId, name: myName });
+    socket.emit('join', { roomId, name: myName, uid: myUid });
   });
   socket.on('disconnect', () => $('status').classList.remove('online'));
 
@@ -490,8 +649,9 @@
 
   socket.on('state', (s) => {
     applyState(s);
-    if (s.by && reasonText[s.reason]) renderNowPlaying(`${s.by} ${reasonText[s.reason]}`);
+    if (s.by && reasonText[s.reason]) renderNowPlaying(`${reasonText[s.reason]} — ${s.by}`);
   });
   socket.on('users', renderUsers);
   socket.on('chat', addMessage);
+  socket.on('typing', setTyping);
 })();

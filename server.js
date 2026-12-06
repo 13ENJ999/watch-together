@@ -42,6 +42,7 @@ function getRoom(id) {
       updatedAt: Date.now(),
       users: new Map(), // socket.id -> name
       messages: [],
+      nextMsgId: 1,
       cleanupTimer: null,
     };
     rooms.set(id, room);
@@ -71,6 +72,7 @@ function userList(room) {
 }
 
 function pushMessage(room, msg) {
+  msg.id = room.nextMsgId++;
   room.messages.push(msg);
   if (room.messages.length > HISTORY_LIMIT) room.messages.shift();
   io.to(room.id).emit('chat', msg);
@@ -86,11 +88,13 @@ const validTime = (t) => Number.isFinite(t) && t >= 0 && t < 60 * 60 * 24;
 io.on('connection', (socket) => {
   let room = null;
   let name = null;
+  let uid = null; // id вкладки клиента: по нему клиент узнаёт свои сообщения
 
-  socket.on('join', ({ roomId, name: rawName } = {}) => {
+  socket.on('join', ({ roomId, name: rawName, uid: rawUid } = {}) => {
     const id = clean(roomId, 64);
     if (!id || room) return;
     name = clean(rawName, 32) || 'Гость';
+    uid = clean(rawUid, 64) || socket.id;
     room = getRoom(id);
     room.users.set(socket.id, name);
     socket.join(id);
@@ -101,7 +105,7 @@ io.on('connection', (socket) => {
       users: userList(room),
     });
     io.to(id).emit('users', userList(room));
-    systemMessage(room, `${name} зашёл в комнату`);
+    systemMessage(room, `${name} теперь в комнате`);
   });
 
   socket.on('media:set', ({ type, src, title } = {}) => {
@@ -114,7 +118,19 @@ io.on('connection', (socket) => {
     room.position = 0;
     room.updatedAt = Date.now();
     io.to(room.id).emit('state', { ...snapshot(room), by: name, reason: 'media' });
-    systemMessage(room, `${name} поставил: ${room.media.title}`);
+    systemMessage(room, `Новое видео: ${room.media.title} · ${name}`);
+  });
+
+  // Скип: убрать текущее видео у всех (когда появится очередь — включать следующее)
+  socket.on('media:skip', () => {
+    if (!room || !room.media) return;
+    const title = room.media.title;
+    room.media = null;
+    room.playing = false;
+    room.position = 0;
+    room.updatedAt = Date.now();
+    io.to(room.id).emit('state', { ...snapshot(room), by: name, reason: 'skip' });
+    systemMessage(room, `⏭ Скип: ${title} · ${name}`);
   });
 
   // action: 'play' | 'pause' | 'seek'
@@ -133,18 +149,29 @@ io.on('connection', (socket) => {
     if (room && typeof ack === 'function') ack(snapshot(room));
   });
 
-  socket.on('chat', (text) => {
+  // payload: { text, replyTo?: id сообщения } (или просто строка — старый формат)
+  socket.on('chat', (payload) => {
     if (!room) return;
-    text = clean(text, 1000);
+    const p = typeof payload === 'string' ? { text: payload } : payload || {};
+    const text = clean(p.text, 1000);
     if (!text) return;
-    pushMessage(room, { name, text, ts: Date.now() });
+    const msg = { name, uid, text, ts: Date.now() };
+    const orig = room.messages.find((m) => m.id === p.replyTo && !m.system);
+    if (orig) msg.replyTo = { id: orig.id, name: orig.name, text: orig.text.slice(0, 120) };
+    socket.to(room.id).emit('typing', { name, typing: false });
+    pushMessage(room, msg);
+  });
+
+  socket.on('typing', (typing) => {
+    if (room) socket.to(room.id).emit('typing', { name, typing: !!typing });
   });
 
   socket.on('disconnect', () => {
     if (!room) return;
     room.users.delete(socket.id);
     io.to(room.id).emit('users', userList(room));
-    systemMessage(room, `${name} вышел`);
+    socket.to(room.id).emit('typing', { name, typing: false });
+    systemMessage(room, `${name} больше не в комнате`);
     if (room.users.size === 0) {
       // Никого нет: ставим на паузу и удаляем комнату через какое-то время
       room.position = currentPosition(room);
