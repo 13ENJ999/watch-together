@@ -25,7 +25,7 @@ app.get('/r/:roomId', (req, res) => {
 
 /**
  * Состояние комнаты.
- * media:    { type: 'youtube' | 'url' | 'file', src, title } | null
+ * media:    { type: 'youtube' | 'vk' | 'url' | 'file', src, title } | null
  * playing:  идёт ли воспроизведение
  * position: позиция (сек) на момент updatedAt
  */
@@ -106,7 +106,7 @@ io.on('connection', (socket) => {
 
   socket.on('media:set', ({ type, src, title } = {}) => {
     if (!room) return;
-    if (!['youtube', 'url', 'file'].includes(type)) return;
+    if (!['youtube', 'vk', 'url', 'file'].includes(type)) return;
     src = clean(src, 2000);
     if (!src) return;
     room.media = { type, src, title: clean(title, 200) || src };

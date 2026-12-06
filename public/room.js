@@ -130,10 +130,94 @@
     }
   }
 
+  // VK Видео: официальный JS API плеера (https://dev.vk.com/ru/widgets/video)
+  let vkApiPromise = null;
+  function loadVkApi() {
+    if (!vkApiPromise) {
+      vkApiPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://vk.ru/js/api/videoplayer.js';
+        s.onload = () => resolve(window.VK);
+        s.onerror = () => { vkApiPromise = null; reject(new Error('VK API')); };
+        document.head.append(s);
+      });
+    }
+    return vkApiPromise;
+  }
+
+  class VKPlayer {
+    // src: "oid_id" или "oid_id_hash"
+    constructor(container, src, h) {
+      this.h = h;
+      const [oid, id, hash] = src.split('_');
+      const iframe = (this.iframe = document.createElement('iframe'));
+      iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture;';
+      iframe.allowFullscreen = true;
+      iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(oid)}&id=${encodeURIComponent(id)}` +
+        (hash ? `&hash=${encodeURIComponent(hash)}` : '') + '&hd=3&js_api=1';
+      container.append(iframe);
+
+      this.st = { state: 'uninited', time: 0 };
+      this.stAt = performance.now();
+      this.ignoreJumpUntil = 0;
+
+      this.ready = loadVkApi().then((VK) => new Promise((resolve) => {
+        const vk = (this.vk = VK.VideoPlayer(iframe));
+        const upd = (s) => {
+          if (s && typeof s.time === 'number') {
+            this.st = s;
+            this.stAt = performance.now();
+          }
+        };
+        vk.on('inited', (s) => { upd(s); resolve(); });
+        vk.on('timeupdate', (s) => {
+          const predicted = this.time();
+          upd(s);
+          // У VK нет события перемотки — ловим «скачки» времени
+          if (Math.abs(this.st.time - predicted) > 2 && performance.now() > this.ignoreJumpUntil) {
+            h.onSeek(this.st.time);
+          }
+        });
+        vk.on('started', (s) => { upd(s); h.onPlay(this.time()); });
+        vk.on('resumed', (s) => { upd(s); h.onPlay(this.time()); });
+        vk.on('paused', (s) => { upd(s); h.onPause(this.time()); });
+        vk.on('ended', (s) => { upd(s); h.onPause(this.time()); });
+        vk.on('error', (s) => {
+          upd(s);
+          h.onError('VK не даёт воспроизвести это видео здесь. Возможно, оно закрытое или автор запретил встраивание — попробуй вставить код из кнопки «Экспортировать» в VK.');
+        });
+        // Подстраховка, если событие inited пришло раньше подписки
+        setTimeout(resolve, 8000);
+      }), () => h.onError('Не удалось загрузить плеер VK. Возможно, его блокирует браузер или расширение.'));
+    }
+    play() {
+      if (!this.vk) return Promise.resolve(false);
+      this.vk.play();
+      return new Promise((r) => setTimeout(() => r(!this.paused()), 3000));
+    }
+    pause() { if (this.vk) this.vk.pause(); }
+    seek(t) {
+      if (!this.vk) return;
+      this.ignoreJumpUntil = performance.now() + 2000;
+      this.vk.seek(t);
+      this.st = { ...this.st, time: t };
+      this.stAt = performance.now();
+    }
+    time() {
+      const playing = this.st.state === 'playing';
+      return this.st.time + (playing ? (performance.now() - this.stAt) / 1000 : 0);
+    }
+    paused() { return this.st.state !== 'playing'; }
+    destroy() {
+      if (this.vk && this.vk.destroy) this.vk.destroy();
+      this.iframe.remove();
+    }
+  }
+
   // ---------- Синхронизация ----------
 
   const handlers = {
-    onPlay: (t) => onLocal('play', t),
+    onPlay: (t) => { $('unblock').hidden = true; onLocal('play', t); },
     onPause: (t) => onLocal('pause', t),
     onSeek: (t) => onLocal('seek', t),
     onError: (msg) => showError(msg),
@@ -167,6 +251,7 @@
 
   function syncPlayer(force) {
     if (!player || !state.media) return;
+    if (!player.paused()) $('unblock').hidden = true;
     const target = expected();
     const diff = Math.abs(player.time() - target);
     if ((force && diff > 0.3) || diff > 1.5) {
@@ -199,6 +284,8 @@
 
     if (m.type === 'youtube') {
       player = new YouTubePlayer($('player'), m.src, handlers);
+    } else if (m.type === 'vk') {
+      player = new VKPlayer($('player'), m.src, handlers);
     } else if (m.type === 'url') {
       player = new Html5Player($('player'), m.src, handlers);
     } else if (m.type === 'file') {
@@ -259,13 +346,33 @@
     return null;
   }
 
+  // Понимает: vkvideo.ru/video-1_2, vk.com/video-1_2, vk.com/...?z=video-1_2, клипы,
+  // а также ссылку video_ext.php или целый код iframe из кнопки «Экспортировать» (тогда берём и hash)
+  function parseVk(raw) {
+    const ext = raw.match(/video_ext\.php\?([^"'\s<>]+)/);
+    if (ext) {
+      const p = new URLSearchParams(ext[1].replace(/&amp;/g, '&'));
+      const oid = p.get('oid');
+      const id = p.get('id');
+      const hash = p.get('hash');
+      if (/^-?\d+$/.test(oid || '') && /^\d+$/.test(id || '')) {
+        return [oid, id, /^\w+$/.test(hash || '') ? hash : null].filter(Boolean).join('_');
+      }
+    }
+    const m = raw.match(/(?:vk\.com|vk\.ru|vkvideo\.ru)\/.*?(?:video|clip)(-?\d+)_(\d+)/i);
+    return m ? `${m[1]}_${m[2]}` : null;
+  }
+
   $('mediaForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const url = $('mediaUrl').value.trim();
     if (!url) return;
     const yt = parseYouTube(url);
+    const vk = !yt && parseVk(url);
     if (yt) {
       socket.emit('media:set', { type: 'youtube', src: yt, title: `YouTube (${yt})` });
+    } else if (vk) {
+      socket.emit('media:set', { type: 'vk', src: vk, title: `VK Видео (${vk.split('_').slice(0, 2).join('_')})` });
     } else if (/^https?:\/\//i.test(url)) {
       let title = url;
       try { title = decodeURIComponent(new URL(url).pathname.split('/').pop()) || url; } catch (err) { /* оставим url */ }
