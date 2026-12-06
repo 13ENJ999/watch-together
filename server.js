@@ -82,6 +82,8 @@ function systemMessage(room, text) {
   pushMessage(room, { system: true, text, ts: Date.now() });
 }
 
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+
 const clean = (s, max) => String(s ?? '').trim().slice(0, max);
 const validTime = (t) => Number.isFinite(t) && t >= 0 && t < 60 * 60 * 24;
 
@@ -103,6 +105,7 @@ io.on('connection', (socket) => {
       state: snapshot(room),
       messages: room.messages,
       users: userList(room),
+      reactions: REACTIONS,
     });
     io.to(id).emit('users', userList(room));
     systemMessage(room, `${name} теперь в комнате`);
@@ -160,6 +163,20 @@ io.on('connection', (socket) => {
     if (orig) msg.replyTo = { id: orig.id, name: orig.name, text: orig.text.slice(0, 120) };
     socket.to(room.id).emit('typing', { name, typing: false });
     pushMessage(room, msg);
+  });
+
+  // Реакция на сообщение: повторный клик той же реакцией снимает её
+  socket.on('react', ({ id, emoji } = {}) => {
+    if (!room || !REACTIONS.includes(emoji)) return;
+    const msg = room.messages.find((m) => m.id === id && !m.system);
+    if (!msg) return;
+    msg.reactions = msg.reactions || {};
+    const list = msg.reactions[emoji] || (msg.reactions[emoji] = []);
+    const i = list.findIndex((r) => r.uid === uid);
+    if (i >= 0) list.splice(i, 1);
+    else list.push({ uid, name });
+    if (!list.length) delete msg.reactions[emoji];
+    io.to(room.id).emit('reactions', { id: msg.id, reactions: msg.reactions });
   });
 
   socket.on('typing', (typing) => {

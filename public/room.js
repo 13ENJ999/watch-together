@@ -282,6 +282,7 @@
     player = null;
     $('player').innerHTML = '';
     $('placeholder').hidden = !!m;
+    document.body.classList.toggle('no-media', !m);
     $('filePrompt').hidden = true;
     $('playerError').hidden = true;
     $('unblock').hidden = true;
@@ -337,6 +338,21 @@
     const m = state.media;
     $('nowPlaying').textContent = m ? `Сейчас: ${m.title}${note ? ' · ' + note : ''}` : (note || '');
     $('skipBtn').hidden = !m;
+    $('skipTop').hidden = !m;
+    if (note && m) showToast(note);
+  }
+
+  let toastTimer = null;
+  function showToast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    t.classList.remove('fade');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      t.classList.add('fade');
+      toastTimer = setTimeout(() => { t.hidden = true; }, 400);
+    }, 2500);
   }
 
   function parseYouTube(raw) {
@@ -389,6 +405,22 @@
       return;
     }
     $('mediaUrl').value = '';
+    $('mediaUrl').blur();
+    document.body.classList.remove('show-media');
+  });
+
+  // Телефон: панель «поставить видео» и список участников открываются по кнопкам
+  $('addBtn').addEventListener('click', () => {
+    const open = document.body.classList.toggle('show-media');
+    document.body.classList.remove('show-users');
+    if (open) $('mediaUrl').focus();
+  });
+  $('usersBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.body.classList.toggle('show-users');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.users')) document.body.classList.remove('show-users');
   });
 
   $('fileInput').addEventListener('change', (e) => {
@@ -398,6 +430,7 @@
     useLocalFile(f);
     localFileFor = null;
     socket.emit('media:set', { type: 'file', src: f.name, title: f.name });
+    document.body.classList.remove('show-media');
   });
 
   $('filePromptInput').addEventListener('change', (e) => {
@@ -410,10 +443,12 @@
     if (player) player.ready.then(() => syncPlayer(true));
   });
 
-  $('skipBtn').addEventListener('click', () => {
+  function askSkip() {
     if (!state.media) return;
     if (confirm(`Скипнуть «${state.media.title}» у всех?`)) socket.emit('media:skip');
-  });
+  }
+  $('skipBtn').addEventListener('click', askSkip);
+  $('skipTop').addEventListener('click', askSkip);
 
   $('unblock').addEventListener('click', () => {
     $('unblock').hidden = true;
@@ -423,11 +458,15 @@
   $('copyLink').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      $('copyLink').textContent = 'Скопировано!';
+      $('copyLabel').textContent = 'Скопировано!';
+      $('copyLink').classList.add('copied');
     } catch (e) {
       prompt('Скопируй ссылку:', location.href);
     }
-    setTimeout(() => { $('copyLink').textContent = 'Скопировать ссылку'; }, 1500);
+    setTimeout(() => {
+      $('copyLabel').textContent = 'Скопировать ссылку';
+      $('copyLink').classList.remove('copied');
+    }, 1500);
   });
 
   // ---------- Чат ----------
@@ -480,6 +519,133 @@
     $('replyBar').hidden = true;
   }
 
+  let reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+  let openPicker = null;
+
+  function closePicker() {
+    if (openPicker) openPicker.remove();
+    openPicker = null;
+  }
+  document.addEventListener('click', (e) => {
+    if (openPicker && !e.target.closest('.picker, .react-btn')) closePicker();
+  });
+
+  function showPicker(btn, m) {
+    closePicker();
+    const picker = document.createElement('div');
+    picker.className = 'picker';
+    reactionSet.forEach((emoji) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = emoji;
+      keepKeyboard(b);
+      b.addEventListener('click', () => {
+        socket.emit('react', { id: m.id, emoji });
+        closePicker();
+      });
+      picker.append(b);
+    });
+    btn.parentElement.append(picker);
+    openPicker = picker;
+  }
+
+  function renderReactions(div, m) {
+    if (div._m) div._m.reactions = m.reactions;
+    let box = div.querySelector('.reactions');
+    const entries = Object.entries(m.reactions || {});
+    if (!entries.length) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'reactions';
+      div.append(box);
+    }
+    box.innerHTML = '';
+    entries.forEach(([emoji, users]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'reaction' + (users.some((u) => u.uid === myUid) ? ' on' : '');
+      b.title = users.map((u) => u.name).join(', ');
+      b.textContent = `${emoji} ${users.length}`;
+      keepKeyboard(b);
+      b.addEventListener('click', () => socket.emit('react', { id: m.id, emoji }));
+      box.append(b);
+    });
+  }
+
+  function updateReactions({ id, reactions }) {
+    const div = $('messages').querySelector(`[data-id="${id}"]`);
+    if (div) renderReactions(div, { id, reactions });
+  }
+
+  // Жесты: двойной клик/тап — лайк, свайп (или перетаскивание мышью) влево — ответить
+  const SWIPE_DISTANCE = 60;
+  function enableGestures(div, m) {
+    let sx = 0, sy = 0, tracking = false, dragging = false, dx = 0, swiped = false;
+    let lastTap = 0;
+
+    const reset = () => {
+      div.classList.remove('swiping', 'armed');
+      div.style.transform = '';
+    };
+
+    div.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('a, button, .quote')) return;
+      tracking = true; dragging = false; dx = 0;
+      sx = e.clientX; sy = e.clientY;
+    });
+
+    div.addEventListener('pointermove', (e) => {
+      if (!tracking) return;
+      dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (!dragging) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { tracking = false; return; }
+        if (dx < -10 && Math.abs(dx) > Math.abs(dy)) {
+          dragging = true;
+          div.setPointerCapture(e.pointerId);
+          div.classList.add('swiping');
+          getSelection().removeAllRanges();
+        } else return;
+      }
+      const shift = Math.max(dx, -SWIPE_DISTANCE * 1.6);
+      div.style.transform = `translateX(${Math.min(0, shift)}px)`;
+      div.classList.toggle('armed', dx < -SWIPE_DISTANCE);
+    });
+
+    const end = (e) => {
+      if (!tracking) return;
+      tracking = false;
+      if (!dragging) return;
+      dragging = false;
+      swiped = true;
+      setTimeout(() => { swiped = false; }, 50);
+      const reply = e.type === 'pointerup' && dx < -SWIPE_DISTANCE;
+      reset();
+      if (reply) startReply(m);
+    };
+    div.addEventListener('pointerup', end);
+    div.addEventListener('pointercancel', end);
+
+    // Двойной клик/тап (свой счётчик: на телефонах dblclick ненадёжен)
+    div.addEventListener('click', (e) => {
+      if (swiped || e.target.closest('a, button, .quote')) return;
+      const now = Date.now();
+      if (now - lastTap < 350) {
+        lastTap = 0;
+        getSelection().removeAllRanges();
+        const mine = ((div._m.reactions || {})['❤️'] || []).some((u) => u.uid === myUid);
+        if (!mine) socket.emit('react', { id: m.id, emoji: '❤️' });
+        div.classList.remove('liked');
+        void div.offsetWidth;
+        div.classList.add('liked');
+      } else lastTap = now;
+    });
+  }
+
   function addMessage(m) {
     const box = $('messages');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -520,12 +686,21 @@
       btn.textContent = '↩';
       keepKeyboard(btn);
       btn.addEventListener('click', () => startReply(m));
-      div.append(btn);
-      // На компьютере: двойной клик по сообщению — ответить
-      div.addEventListener('dblclick', (e) => {
-        if (e.target.closest('a, .quote')) return;
-        startReply(m);
+      const rbtn = document.createElement('button');
+      rbtn.type = 'button';
+      rbtn.className = 'reply-btn react-btn';
+      rbtn.title = 'Реакция';
+      rbtn.textContent = '☺';
+      keepKeyboard(rbtn);
+      rbtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (openPicker && openPicker.parentElement === div) closePicker();
+        else showPicker(rbtn, m);
       });
+      div.append(btn, rbtn);
+      renderReactions(div, m);
+      div._m = m;
+      enableGestures(div, m);
     }
 
     box.append(div);
@@ -536,6 +711,61 @@
       document.title = `(${unread}) ${baseTitle}`;
     }
   }
+
+  // ---------- Телефон боком: видео на весь экран, чат поверх ----------
+
+  const landscape = matchMedia('(orientation: landscape) and (max-height: 520px)');
+  let chatBadgeCount = 0;
+  const chatCollapsed = () => landscape.matches && document.body.classList.contains('chat-hidden');
+
+  function setChatBadge(n) {
+    chatBadgeCount = n;
+    const b = $('chatBadge');
+    b.textContent = n > 99 ? '99+' : n;
+    b.hidden = !n;
+    if (n) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
+  }
+
+  $('chatToggle').addEventListener('click', () => {
+    const hidden = document.body.classList.toggle('chat-hidden');
+    if (hidden) chatInput.blur();
+    else {
+      setChatBadge(0);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    }
+  });
+
+  // Полноэкранный режим: браузер разрешает его только после касания,
+  // поэтому если при повороте не вышло — включаем на первое касание экрана.
+  let wantFullscreen = false;
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  function enterFullscreen() {
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req || fsElement()) { wantFullscreen = false; return; }
+    try {
+      const p = req.call(el, { navigationUI: 'hide' });
+      wantFullscreen = false;
+      if (p && p.catch) p.catch(() => { wantFullscreen = true; });
+    } catch (e) { wantFullscreen = true; }
+  }
+  function exitFullscreen() {
+    wantFullscreen = false;
+    if (!fsElement()) return;
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document).catch?.(() => {});
+  }
+  function onOrientation() {
+    if (landscape.matches) {
+      if (joined) enterFullscreen();
+    } else {
+      exitFullscreen();
+      if (chatBadgeCount) setChatBadge(0);
+    }
+  }
+  landscape.addEventListener('change', onOrientation);
+  document.addEventListener('pointerup', () => {
+    if (wantFullscreen && landscape.matches) enterFullscreen();
+  }, true);
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
@@ -596,6 +826,7 @@
   function renderUsers(users) {
     const list = $('userList');
     list.innerHTML = '';
+    $('userCount').textContent = users.length;
     users.forEach((u) => {
       const chip = document.createElement('span');
       chip.className = 'chip';
@@ -626,6 +857,7 @@
     $('joinOverlay').hidden = true;
     joined = true;
     socket.connect();
+    if (landscape.matches) enterFullscreen();
     // На телефоне не открываем клавиатуру сразу после входа
     if (matchMedia('(pointer: fine)').matches) chatInput.focus();
   });
@@ -640,7 +872,8 @@
   });
   socket.on('disconnect', () => $('status').classList.remove('online'));
 
-  socket.on('init', ({ state: s, messages, users }) => {
+  socket.on('init', ({ state: s, messages, users, reactions }) => {
+    if (reactions) reactionSet = reactions;
     $('messages').innerHTML = '';
     messages.forEach(addMessage);
     renderUsers(users);
@@ -652,6 +885,10 @@
     if (s.by && reasonText[s.reason]) renderNowPlaying(`${reasonText[s.reason]} — ${s.by}`);
   });
   socket.on('users', renderUsers);
-  socket.on('chat', addMessage);
+  socket.on('chat', (m) => {
+    addMessage(m);
+    if (!m.system && m.uid !== myUid && chatCollapsed()) setChatBadge(chatBadgeCount + 1);
+  });
+  socket.on('reactions', updateReactions);
   socket.on('typing', setTyping);
 })();
