@@ -3,6 +3,25 @@
   const roomId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
   const socket = io({ autoConnect: false });
 
+  // Страница всегда ровно по видимой части экрана: на iPhone клавиатура сдвигает
+  // видимую область — подстраиваемся под неё, а любой сдвиг окна сразу возвращаем.
+  (() => {
+    const vv = window.visualViewport;
+    const root = document.documentElement.style;
+    const fit = () => {
+      if (vv) {
+        root.setProperty('--vvh', `${vv.height}px`);
+        root.setProperty('--vv-top', `${vv.offsetTop}px`);
+        document.body.classList.toggle('kb', window.innerHeight - vv.height > 120);
+      }
+      if (window.scrollX) window.scrollTo(0, window.scrollY);
+    };
+    fit();
+    if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
+    window.addEventListener('resize', fit);
+    window.addEventListener('scroll', fit, { passive: true });
+  })();
+
   let myName = '';
   let joined = false;
   // id вкладки: по нему отличаем свои сообщения (имена у людей могут совпадать)

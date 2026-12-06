@@ -115,12 +115,32 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .recent-item .hint { margin: 0; font-size: 12px; }
 @media (max-width: 800px) { .join-link input { font-size: 16px; } }
 
-/* Комната */
+/* Комната: страница прибита к экрану и никуда не уезжает при свайпах.
+   --vvh / --vv-top выставляет room.js по видимой части экрана (минус клавиатура). */
+html:has(body.room) { overflow: hidden; overscroll-behavior: none; }
+body.room {
+  position: fixed;
+  top: var(--vv-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--vvh, 100dvh);
+  overflow: hidden;
+  overscroll-behavior: none;
+  /* Вырезы и скругления экрана по бокам (телефон боком) */
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+.layout, .stage, .sidebar, .chat { overflow: hidden; }
+.messages { overscroll-behavior: contain; touch-action: pan-y; }
+.landing { overflow-x: hidden; }
+.hero { padding-top: max(24px, env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+
 .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
+  padding-top: max(10px, env(safe-area-inset-top));
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
@@ -396,7 +416,8 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 /* ---------- Телефон (и низкие экраны в альбомной ориентации) ---------- */
 @media (max-width: 800px), (max-height: 520px) {
   .mobile-only { display: inline-flex; }
-  .topbar { padding: 8px 12px; gap: 8px; }
+  .topbar { padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); gap: 8px; }
+  .users { top: calc(56px + env(safe-area-inset-top)); }
   .logo img { width: 30px; height: 30px; }
   .logo .wordmark { font-size: 18px; }
   .room-info { gap: 8px; }
@@ -483,6 +504,8 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
     border-top: 1px solid var(--border);
     background: var(--panel);
   }
+  /* Клавиатура открыта — полоска «домой» под ней, лишний отступ не нужен */
+  body.kb .chat-form { padding-bottom: 8px; }
   .chat-form input[type="text"] { border-radius: 999px; padding: 10px 16px; background: var(--bg); }
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px */
   input[type="text"] { font-size: 16px; }
@@ -499,8 +522,9 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 @media (orientation: landscape) and (max-height: 520px) {
   body { background: #000; }
   .topbar { display: none; }
-  .layout { position: fixed; inset: 0; display: block; }
-  .stage { position: absolute; inset: 0; }
+  .layout { position: absolute; inset: 0; display: block; }
+  /* Видео не заходит под вырез камеры и скругления — по бокам у 16:9 и так чёрные поля */
+  .stage { position: absolute; inset: 0; left: env(safe-area-inset-left); right: env(safe-area-inset-right); }
   .player-wrap { position: absolute; inset: 0; flex: none; aspect-ratio: auto; }
 
   /* Панель «поставить видео» — только пока видео нет, плашкой сверху */
@@ -546,7 +570,7 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
   .msg.system { font-size: 12px; }
   .typing { padding-left: 18px; text-shadow: 0 1px 3px #000; }
   .reply-bar { margin-left: 14px; background: rgba(26, 34, 64, .8); }
-  .chat-form { border: 0; background: transparent; padding: 6px 10px 10px 14px; }
+  .chat-form { border: 0; background: transparent; padding: 6px 10px max(10px, env(safe-area-inset-bottom)) 14px; }
   .chat-form input[type="text"] {
     padding: 8px 14px;
     border-color: rgba(255, 255, 255, .15);
