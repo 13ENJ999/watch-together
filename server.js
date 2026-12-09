@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 const PORT = process.env.PORT || 3000;
 const HISTORY_LIMIT = 100;
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000; // пустая комната живёт 30 минут
+const EMPTY_ROOM_GRACE_MS = 60 * 1000; // столько ждём вернувшихся, прежде чем ставить паузу
 
 const app = express();
 const server = http.createServer(app);
@@ -122,6 +123,7 @@ io.on('connection', (socket) => {
     if (!['youtube', 'vk', 'url', 'file'].includes(type)) return;
     src = clean(src, 2000);
     if (!src) return;
+    if (type === 'url' && !/^https?:\/\//i.test(src)) return; // только обычные ссылки
     room.media = { type, src, title: clean(title, 200) || src };
     // Новое видео сразу играет у всех. Кроме своего файла: его каждому
     // сначала надо выбрать у себя, иначе первые секунды убегут вперёд.
@@ -209,12 +211,16 @@ io.on('connection', (socket) => {
     socket.to(room.id).emit('typing', { name, typing: false });
     systemMessage(room, `${name} больше не в комнате`);
     if (room.users.size === 0) {
-      // Никого нет: ставим на паузу и удаляем комнату через какое-то время
-      room.position = currentPosition(room);
-      room.playing = false;
-      room.updatedAt = Date.now();
+      // Никого нет. Сначала ждём: телефон часто теряет связь на секунды (экран погас,
+      // сменилась сеть) и сразу возвращается — из-за этого видео не должно вставать на паузу.
+      // Если так никто и не вернулся — пауза, а потом комната удаляется.
       const r = room;
-      r.cleanupTimer = setTimeout(() => rooms.delete(r.id), EMPTY_ROOM_TTL_MS);
+      r.cleanupTimer = setTimeout(() => {
+        r.position = currentPosition(r);
+        r.playing = false;
+        r.updatedAt = Date.now();
+        r.cleanupTimer = setTimeout(() => rooms.delete(r.id), EMPTY_ROOM_TTL_MS);
+      }, EMPTY_ROOM_GRACE_MS);
     }
   });
 });

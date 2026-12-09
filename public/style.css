@@ -684,4 +684,13 @@ body.room {
   @keyframes pop { 50% { transform: scale(1.35); } }
 
   .player-toast { left: 50%; top: 12px; }
+
+  /* Поверх идущего видео без размытия фона: размытие заставляет телефон пересчитывать
+     картинку под ним на каждом кадре, и видео может подтормаживать. Фон чуть плотнее. */
+  .chat-form input[type="text"], .chat-toggle, .player-toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .chat-form input[type="text"] { background: rgba(0, 0, 0, .55); }
+  .chat-toggle { background: rgba(11, 15, 32, .72); }
 }

@@ -2,6 +2,11 @@
   const $ = (id) => document.getElementById(id);
   const roomId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
   const socket = io({ autoConnect: false });
+  // До этого момента раскладка ещё перестраивается после поворота: плеер меняет размер
+  // и подгружает видео заново. В это время мелкие расхождения не правим перемоткой —
+  // каждая перемотка сбивает загрузку, и видео начинает заедать.
+  let layoutSettleUntil = 0;
+  const markLayoutChange = () => { layoutSettleUntil = performance.now() + 3000; };
 
   // Страница всегда ровно по видимой части экрана: на iPhone клавиатура сдвигает
   // видимую область — подстраиваемся под неё, а любой сдвиг окна сразу возвращаем.
@@ -26,7 +31,7 @@
     const fit = () => {
       if (vv) {
         const w = Math.round(vv.width);
-        if (w !== width) { width = w; full = 0; } // повернули телефон
+        if (w !== width) { width = w; full = 0; markLayoutChange(); } // повернули телефон
         full = Math.max(full, vv.height);
         root.setProperty('--vvh', `${vv.height}px`);
         const kb = full - vv.height > 120;
@@ -65,10 +70,17 @@
     };
     // Safari досчитывает размеры после поворота с опозданием и не всегда сообщает об этом.
     let relayoutTimer = 0;
+    // Поле ввода в фокусе — значит, клавиатура может быть открыта
+    const typing = () => !!document.activeElement && document.activeElement.matches('input[type="text"]');
     const refit = () => {
+      markLayoutChange();
       if (window.scrollY) window.scrollTo(0, 0);
       [50, 250, 600, 1200].forEach((t) => setTimeout(() => {
         if (window.scrollY) window.scrollTo(0, 0);
+        // Во время поворота iPhone сначала сообщает новую ширину со старой высотой —
+        // тогда «полная высота» запоминалась неверно и страница думала, что открыта клавиатура.
+        // Без клавиатуры просто меряем заново.
+        if (!typing()) width = 0;
         fit();
         restore();
       }, t));
@@ -134,6 +146,7 @@
     seek(t) { this.el.currentTime = t; }
     time() { return this.el.currentTime; }
     paused() { return this.el.paused; }
+    buffering() { return this.el.seeking || this.el.readyState < 3; }
     destroy() {
       this.el.pause();
       this.el.removeAttribute('src');
@@ -162,6 +175,10 @@
       this.lastT = 0;
       this.lastAt = performance.now();
       this.ignoreJumpUntil = 0;
+      // Должно ли видео сейчас идти. Нужно, чтобы понять состояние «подгружается» (3):
+      // если поставить паузу во время подгрузки, YouTube так и остаётся в нём,
+      // и раньше сайт считал такое видео играющим и больше не запускал — оно «залипало».
+      this.wantPlay = false;
       const div = document.createElement('div');
       container.append(div);
       this.ready = loadYouTubeApi().then((YT) => new Promise((resolve) => {
@@ -173,8 +190,13 @@
           events: {
             onReady: () => resolve(),
             onStateChange: (e) => {
-              if (e.data === YT.PlayerState.PLAYING) h.onPlay(this.time());
-              else if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) h.onPause(this.time());
+              if (e.data === YT.PlayerState.PLAYING) {
+                this.wantPlay = true;
+                h.onPlay(this.time());
+              } else if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) {
+                this.wantPlay = false;
+                h.onPause(this.time());
+              }
             },
             onError: () => h.onError('YouTube не даёт воспроизвести это видео здесь (возможно, автор запретил встраивание).'),
           },
@@ -189,25 +211,41 @@
       const t = this.time();
       const playing = this.yt.getPlayerState() === 1;
       const predicted = this.lastT + (playing ? (now - this.lastAt) / 1000 : 0);
-      if (Math.abs(t - predicted) > 2 && now > this.ignoreJumpUntil) this.h.onSeek(t);
+      // Перемотка — это скачок вперёд или назад. Если видео просто подвисло (при повороте,
+      // на плохом интернете), время отстаёт, но назад не идёт — это не перемотка, и раньше
+      // такое «отставание» отправлялось всем и откатывало видео у всех.
+      const jumped = t > predicted + 2 || t < this.lastT - 1;
+      if (jumped && now > this.ignoreJumpUntil) this.h.onSeek(t);
       this.lastT = t;
       this.lastAt = now;
     }
     play() {
+      this.wantPlay = true;
       this.yt.playVideo();
       return new Promise((r) => setTimeout(() => r(!this.paused()), 1500));
     }
-    pause() { this.yt.pauseVideo(); }
+    pause() {
+      this.wantPlay = false;
+      this.yt.pauseVideo();
+    }
     seek(t) {
       this.ignoreJumpUntil = performance.now() + 1500;
+      const s = this.yt.getPlayerState();
       this.yt.seekTo(t, true);
+      // Ещё не запущенное видео YouTube после перемотки само начинает играть.
+      // Если в комнате пауза, видео бы запустилось у всех — оставляем его на паузе
+      // (если надо играть, syncPlayer сразу запустит его сам).
+      if (s !== 1 && s !== 3 && s !== 2) this.yt.pauseVideo();
       this.lastT = t;
       this.lastAt = performance.now();
     }
     time() { return (this.yt && this.yt.getCurrentTime && this.yt.getCurrentTime()) || 0; }
+    buffering() { return !!(this.yt && this.yt.getPlayerState && this.yt.getPlayerState() === 3); }
     paused() {
       const s = this.yt && this.yt.getPlayerState ? this.yt.getPlayerState() : -1;
-      return s !== 1 && s !== 3; // 1 — играет, 3 — буферизация
+      if (s === 1) return false; // играет
+      if (s === 3) return !this.wantPlay; // подгружается: играет, только если должно
+      return true;
     }
     destroy() {
       clearInterval(this.timer);
@@ -246,21 +284,45 @@
       this.st = { state: 'uninited', time: 0 };
       this.stAt = performance.now();
       this.ignoreJumpUntil = 0;
+      // Когда VK последний раз сообщил время. Пока видео идёт, он сообщает его постоянно;
+      // если давно молчит — видео подвисло и подгружается (своего события об этом у VK нет).
+      this.tickAt = performance.now();
+      this.gotTicks = false; // присылает ли этот плеер время вообще
+      // Наша перемотка, которую VK ещё не выполнил: пока она идёт, VK присылает старое время,
+      // и раньше это принималось за перемотку назад и отправлялось всем — видео заедало у всех.
+      this.seekTarget = null;
+      this.seekUntil = 0;
 
       this.ready = loadVkApi().then((VK) => new Promise((resolve) => {
         const vk = (this.vk = VK.VideoPlayer(iframe));
+        // Обновить, что знаем о плеере. Пока наша перемотка не дошла, VK присылает
+        // старое время — его не берём, только состояние (идёт / пауза).
         const upd = (s) => {
-          if (s && typeof s.time === 'number') {
-            this.st = s;
-            this.stAt = performance.now();
+          if (!s || typeof s.time !== 'number') return;
+          if (this.seekPending()) {
+            if (Math.abs(s.time - this.seekTarget) >= 2) {
+              if (s.state) this.st = { ...this.st, state: s.state };
+              return;
+            }
+            this.seekTarget = null;
           }
+          this.st = s;
+          this.stAt = performance.now();
         };
         vk.on('inited', (s) => { upd(s); resolve(); });
         vk.on('timeupdate', (s) => {
+          if (!s || typeof s.time !== 'number') return;
+          const now = performance.now();
+          this.tickAt = now;
+          this.gotTicks = true;
+          if (this.seekPending() && Math.abs(s.time - this.seekTarget) >= 2) { upd(s); return; }
           const predicted = this.time();
+          const prev = this.st.time;
           upd(s);
-          // У VK нет события перемотки — ловим «скачки» времени
-          if (Math.abs(this.st.time - predicted) > 2 && performance.now() > this.ignoreJumpUntil) {
+          // У VK нет события перемотки — ловим «скачки» времени. Подвисание (время отстало,
+          // но назад не пошло) — не перемотка, иначе оно откатывало видео у всех.
+          const jumped = this.st.time > predicted + 2 || this.st.time < prev - 1;
+          if (jumped && performance.now() > this.ignoreJumpUntil) {
             h.onSeek(this.st.time);
           }
         });
@@ -285,15 +347,29 @@
     seek(t) {
       if (!this.vk) return;
       this.ignoreJumpUntil = performance.now() + 2000;
+      this.seekTarget = t;
+      this.seekUntil = performance.now() + 6000;
       this.vk.seek(t);
       this.st = { ...this.st, time: t };
       this.stAt = performance.now();
     }
     time() {
+      // Между сообщениями VK досчитываем время сами, но не дальше 2,5 с: если видео подвисло,
+      // честнее показать, что оно отстаёт, чем делать вид, что всё идёт.
       const playing = this.st.state === 'playing';
-      return this.st.time + (playing ? (performance.now() - this.stAt) / 1000 : 0);
+      const elapsed = (performance.now() - this.stAt) / 1000;
+      const ahead = playing ? (this.gotTicks ? Math.min(elapsed, 2.5) : elapsed) : 0;
+      return this.st.time + ahead;
+    }
+    seekPending() {
+      if (this.seekTarget !== null && performance.now() > this.seekUntil) this.seekTarget = null;
+      return this.seekTarget !== null;
     }
     paused() { return this.st.state !== 'playing'; }
+    buffering() {
+      return this.seekPending() ||
+        (this.gotTicks && this.st.state === 'playing' && performance.now() - this.tickAt > 2500);
+    }
     destroy() {
       if (this.vk && this.vk.destroy) this.vk.destroy();
       this.iframe.remove();
@@ -302,15 +378,54 @@
 
   // ---------- Синхронизация ----------
 
+  // Паузы, которые ставит не человек, а сам телефон или браузер, другим не отправляем:
+  // - сайт ушёл в фон (заблокировали экран, переключились в другое приложение) —
+  //   iPhone сам останавливает видео, и раньше пауза включалась у всех;
+  // - мы сами запустили или перемотали видео, и плеер после этого встал на паузу
+  //   (браузер не дал запустить со звуком, YouTube не дождался подгрузки и т. п.).
+  //   Такие паузы не считаем, пока видео снова не пойдёт (но не дольше 5 секунд),
+  //   а сверка с сервером потом снова его запустит или покажет кнопку запуска.
+  let hiddenAt = -1e9;
+  let autoUntil = 0;
+  const markAuto = () => { autoUntil = performance.now() + 5000; };
+  const markHidden = () => { hiddenAt = performance.now(); };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) markHidden();
+    else requestSync(false); // вернулись — догоняем остальных
+  });
+  window.addEventListener('pagehide', markHidden);
+  window.addEventListener('blur', () => { if (document.hidden) markHidden(); });
+
   const handlers = {
-    onPlay: (t) => { $('unblock').hidden = true; onLocal('play', t); },
-    onPause: (t) => onLocal('pause', t),
+    onPlay: (t) => { autoUntil = 0; $('unblock').hidden = true; onLocal('play', t); },
+    onPause: (t) => {
+      const at = performance.now();
+      // И в первые секунды после поворота: плеер (особенно VK) может сам встать на паузу,
+      // пока меняет размер. Если видео так и останется стоять, сверка его снова запустит.
+      if (document.hidden || at < suppressUntil || at < autoUntil || at < layoutSettleUntil) return;
+      // Телефон может сначала остановить видео, а уже потом сообщить, что сайт скрыт:
+      // ждём чуть-чуть и проверяем ещё раз.
+      setTimeout(() => {
+        if (document.hidden || hiddenAt >= at - 200) return;
+        onLocal('pause', t, at);
+      }, 400);
+    },
     onSeek: (t) => onLocal('seek', t),
     onError: (msg) => showError(msg),
   };
 
-  function onLocal(action, time) {
-    if (!state.media || !joined || performance.now() < suppressUntil) return;
+  // Плеер, который уже заменили другим, иногда ещё присылает события (например,
+  // «пауза» при удалении старого видео) — они не должны трогать новое видео.
+  function handlersFor(getPlayer) {
+    const h = {};
+    Object.keys(handlers).forEach((k) => {
+      h[k] = (...a) => { if (getPlayer() === player) handlers[k](...a); };
+    });
+    return h;
+  }
+
+  function onLocal(action, time, at = performance.now()) {
+    if (!state.media || !joined || at < suppressUntil) return;
     if (action === 'play' && state.playing) return;
     if (action === 'pause' && !state.playing) return;
     if (action === 'seek' &&
@@ -335,20 +450,35 @@
     syncPlayer(true);
   }
 
+  // Когда последний раз сами перематывали, чтобы догнать остальных
+  let lastCorrection = -1e9;
+
   function syncPlayer(force) {
-    if (!player || !state.media) return;
+    // Пока плеер не готов, его команды не работают (а у YouTube — падают с ошибкой)
+    if (!player || !player.isReady || !state.media) return;
     if (!player.paused()) $('unblock').hidden = true;
+    const now = performance.now();
     const target = expected();
     const diff = Math.abs(player.time() - target);
-    if ((force && diff > 0.3) || diff > 1.5) {
+    // force — пришла команда от участника (запуск, пауза, перемотка, новое видео): выполняем точно.
+    // Иначе это фоновая сверка: подтягиваемся, только если видео не подгружается, раскладка
+    // не перестраивается после поворота и мы недавно уже не перематывали. Иначе на слабом
+    // интернете получалась петля: перемотка → подгрузка → снова отстали → снова перемотка.
+    const calm = !player.buffering() && now > layoutSettleUntil && now - lastCorrection > 8000;
+    // Фоновая подстройка — только от 2,5 с: перемотка сама занимает время, и после неё видео
+    // всё равно отстаёт на секунду-другую. С меньшим порогом оно дёргалось каждые несколько секунд.
+    if ((force && diff > 0.3) || (diff > 2.5 && calm) || (diff > 8 && now - lastCorrection > 6000)) {
       suppress();
       lastSeekTarget = target;
+      lastCorrection = now;
+      markAuto();
       player.seek(target);
     }
     if (state.playing && player.paused()) {
       suppress();
       const p = player;
-      p.play().then((ok) => {
+      markAuto();
+      Promise.resolve().then(() => p.play()).catch(() => false).then((ok) => {
         if (!ok && p === player && state.playing && p.paused()) $('unblock').hidden = false;
       });
     } else if (!state.playing && !player.paused()) {
@@ -368,6 +498,8 @@
     $('unblock').hidden = true;
     playerMediaKey = mediaKey(m);
     if (!m) return;
+    let created = null;
+    const handlers = handlersFor(() => created);
 
     if (m.type === 'youtube') {
       player = new YouTubePlayer($('player'), m.src, handlers);
@@ -384,6 +516,9 @@
       }
       player = new Html5Player($('player'), localFileUrl, handlers);
     }
+    created = player;
+    const p = player;
+    p.ready.then(() => { p.isReady = true; });
   }
 
   function useLocalFile(f) {
@@ -393,7 +528,7 @@
   }
 
   // Каждые 3 секунды сверяемся с сервером и подтягиваемся, если разошлись
-  setInterval(() => {
+  function requestSync(force) {
     if (!joined || !socket.connected || !state.media || !player) return;
     const sentAt = performance.now();
     const key = mediaKey(state.media);
@@ -403,9 +538,10 @@
       state.playing = s.playing;
       state.position = s.playing ? s.position + halfRtt : s.position;
       state.at = performance.now();
-      syncPlayer(false);
+      syncPlayer(force);
     });
-  }, 3000);
+  }
+  setInterval(() => requestSync(false), 3000);
 
   // ---------- Интерфейс ----------
 
