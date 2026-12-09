@@ -40,6 +40,7 @@ function getRoom(id) {
   if (!room) {
     room = {
       id,
+      name: '', // название комнаты (задают участники)
       media: null,
       playing: false,
       position: 0,
@@ -110,6 +111,7 @@ io.on('connection', (socket) => {
       messages: room.messages,
       users: userList(room),
       reactions: REACTIONS,
+      name: room.name,
     });
     io.to(id).emit('users', userList(room));
     systemMessage(room, `${name} теперь в комнате`);
@@ -128,6 +130,17 @@ io.on('connection', (socket) => {
     room.updatedAt = Date.now();
     io.to(room.id).emit('state', { ...snapshot(room), by: name, reason: 'media' });
     systemMessage(room, `Новое видео: ${room.media.title} · ${name}`);
+  });
+
+  // Название комнаты. restore: клиент возвращает название, которое помнит,
+  // если сервер перезапускался и забыл его, — тогда без сообщения в чат.
+  socket.on('room:name', ({ name: raw, restore } = {}) => {
+    if (!room) return;
+    const n = clean(raw, 60);
+    if (n === room.name || (restore && (room.name || !n))) return;
+    room.name = n;
+    io.to(room.id).emit('room:name', { name: n });
+    if (!restore) systemMessage(room, n ? `Название комнаты: «${n}» · ${name}` : `Название комнаты убрано · ${name}`);
   });
 
   // Скип: убрать текущее видео у всех (когда появится очередь — включать следующее)

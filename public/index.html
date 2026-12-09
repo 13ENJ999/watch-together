@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@800;900&display=swap">
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
 </head>
 <body class="landing">
   <main class="hero">
@@ -54,23 +54,43 @@
       });
       input.addEventListener('input', () => { document.getElementById('joinError').hidden = true; });
 
-      let rooms = [];
-      try { rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]'); } catch (e) { /* пусто */ }
-      if (!rooms.length) return;
+      const load = () => {
+        try { return JSON.parse(localStorage.getItem('wt-rooms') || '[]'); } catch (e) { return []; }
+      };
       const list = document.getElementById('recentList');
-      rooms.slice(0, 5).forEach((r) => {
-        const a = document.createElement('a');
-        a.className = 'recent-item';
-        a.href = '/r/' + encodeURIComponent(r.id);
-        const t = document.createElement('span');
-        t.textContent = r.title || 'Комната ' + r.id;
-        const d = document.createElement('span');
-        d.className = 'hint';
-        d.textContent = new Date(r.at).toLocaleDateString('ru', { day: 'numeric', month: 'short' });
-        a.append(t, d);
-        list.append(a);
-      });
-      document.getElementById('recent').hidden = false;
+      function render() {
+        const rooms = load();
+        list.innerHTML = '';
+        rooms.slice(0, 5).forEach((r) => {
+          const row = document.createElement('div');
+          row.className = 'recent-item';
+          const a = document.createElement('a');
+          a.className = 'recent-link';
+          a.href = '/r/' + encodeURIComponent(r.id);
+          const t = document.createElement('span');
+          t.className = 'recent-title';
+          t.textContent = r.title || 'Комната ' + r.id;
+          const d = document.createElement('span');
+          d.className = 'hint';
+          d.textContent = new Date(r.at).toLocaleDateString('ru', { day: 'numeric', month: 'short' });
+          a.append(t, d);
+          // Крестик: убрать комнату из списка (только у себя, сама комната остаётся)
+          const x = document.createElement('button');
+          x.type = 'button';
+          x.className = 'recent-remove';
+          x.title = 'Убрать из списка';
+          x.setAttribute('aria-label', 'Убрать из списка');
+          x.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></svg>';
+          x.addEventListener('click', () => {
+            localStorage.setItem('wt-rooms', JSON.stringify(load().filter((o) => o.id !== r.id)));
+            render();
+          });
+          row.append(a, x);
+          list.append(row);
+        });
+        document.getElementById('recent').hidden = !rooms.length;
+      }
+      render();
     })();
   </script>
 </body>

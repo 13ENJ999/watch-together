@@ -103,16 +103,40 @@ input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .recent-list { display: flex; flex-direction: column; gap: 6px; }
 .recent-item {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
+}
+.recent-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px 10px 14px;
   text-decoration: none;
 }
-.recent-item:hover { border-color: var(--accent); }
-.recent-item .hint { margin: 0; font-size: 12px; }
+.recent-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-item .hint { margin: 0; font-size: 12px; flex: none; }
+.recent-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-right: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .recent-item:hover { border-color: var(--accent); }
+  .recent-remove:hover { color: var(--danger); }
+}
 @media (max-width: 800px) { .join-link input { font-size: 16px; } }
 
 /* Комната: страница прибита к экрану и никуда не уезжает при свайпах.
@@ -149,6 +173,30 @@ body.room {
 .logo .wordmark { font-size: 21px; }
 @media (max-width: 420px) { .logo .wordmark { display: none; } }
 .room-info { display: flex; align-items: center; gap: 12px; }
+
+/* Название комнаты: нажать — переименовать */
+.room-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.room-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-name svg { flex: none; color: var(--muted); }
+.room-name.empty { color: var(--muted); font-weight: 400; }
+@media (hover: hover) { .room-name:hover { border-color: var(--border); } }
+.topbar .room-info { flex: none; margin-left: auto; }
 
 
 
@@ -423,6 +471,8 @@ body.room {
   .users { top: calc(56px + env(safe-area-inset-top)); }
   .logo img { width: 30px; height: 30px; }
   .logo .wordmark { font-size: 18px; }
+  .logo .wordmark { display: none; } /* место под название комнаты */
+  .room-name { margin: 0 4px; padding: 6px 6px; }
   .room-info { gap: 8px; }
   .btn-icon-m { width: 38px; height: 38px; padding: 0; border-radius: 50%; }
   .btn-icon-m .label { display: none; }

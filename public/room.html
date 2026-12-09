@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@800;900&display=swap">
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
 </head>
 <body class="room no-media">
   <header class="topbar">
@@ -24,6 +24,10 @@
       <img src="/img/favicon.png" alt="" width="34" height="34">
       <span class="wordmark"><span class="wm-watch">watch</span> <span class="wm-together">together</span></span>
     </a>
+    <button class="room-name" id="roomName" type="button" title="Переименовать комнату">
+      <span class="room-name-text" id="roomNameText">Без названия</span>
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25Zm17.7-10.2a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg>
+    </button>
     <div class="room-info">
       <button class="pill" id="usersBtn" type="button" title="Кто в комнате">
         <span class="status" id="status" title="Соединение"></span>
@@ -120,6 +124,6 @@
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/room.js?v=8"></script>
+  <script src="/room.js?v=9"></script>
 </body>
 </html>

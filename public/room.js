@@ -554,7 +554,8 @@
   const chatInput = $('chatInput');
   let replyTo = null; // { id, name, text }
   let unread = 0;
-  const baseTitle = document.title;
+  let baseTitle = document.title;
+  const defaultTitle = document.title;
 
   // Текст сообщения: ссылки делаем кликабельными (без innerHTML — защита от XSS)
   function renderText(el, text) {
@@ -945,13 +946,46 @@
     socket.connect();
     // Запоминаем комнату для списка «Недавние» на главной
     try {
-      const rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]').filter((r) => r.id !== roomId);
-      rooms.unshift({ id: roomId, at: Date.now() });
+      const all = JSON.parse(localStorage.getItem('wt-rooms') || '[]');
+      const old = all.find((r) => r.id === roomId);
+      const rooms = all.filter((r) => r.id !== roomId);
+      rooms.unshift({ id: roomId, at: Date.now(), title: (old && old.title) || '' });
       localStorage.setItem('wt-rooms', JSON.stringify(rooms.slice(0, 10)));
     } catch (err) { /* без истории */ }
     if (landscape.matches) enterFullscreen();
     // На телефоне не открываем клавиатуру сразу после входа
     if (matchMedia('(pointer: fine)').matches) chatInput.focus();
+  });
+
+  // ---------- Название комнаты ----------
+  // Общее для всех: хранится на сервере. Ещё запоминаем его у себя (wt-rooms),
+  // чтобы показать в «Недавних» и вернуть, если сервер перезапускался.
+
+  let roomName = '';
+  function savedRoomName() {
+    try {
+      const r = JSON.parse(localStorage.getItem('wt-rooms') || '[]').find((x) => x.id === roomId);
+      return (r && r.title) || '';
+    } catch (err) { return ''; }
+  }
+  function renderRoomName(n) {
+    roomName = n || '';
+    $('roomNameText').textContent = roomName || 'Без названия';
+    $('roomName').classList.toggle('empty', !roomName);
+    baseTitle = roomName ? `${roomName} · Watch Together` : defaultTitle;
+    document.title = (unread ? `(${unread}) ` : '') + baseTitle;
+    try {
+      const rooms = JSON.parse(localStorage.getItem('wt-rooms') || '[]');
+      const r = rooms.find((x) => x.id === roomId);
+      if (r && r.title !== roomName) { r.title = roomName; localStorage.setItem('wt-rooms', JSON.stringify(rooms)); }
+    } catch (err) { /* без истории */ }
+  }
+  renderRoomName(savedRoomName());
+  $('roomName').addEventListener('click', () => {
+    const n = prompt('Название комнаты (видят все):', roomName);
+    if (n === null) return;
+    const v = n.trim().slice(0, 60);
+    if (v !== roomName) socket.emit('room:name', { name: v });
   });
 
   // ---------- Сокет ----------
@@ -964,8 +998,12 @@
   });
   socket.on('disconnect', () => $('status').classList.remove('online'));
 
-  socket.on('init', ({ state: s, messages, users, reactions }) => {
+  socket.on('init', ({ state: s, messages, users, reactions, name }) => {
     if (reactions) reactionSet = reactions;
+    // Сервер забыл название (перезапуск) — возвращаем то, что помним
+    const saved = savedRoomName();
+    if (!name && saved) socket.emit('room:name', { name: saved, restore: true });
+    else renderRoomName(name);
     $('messages').innerHTML = '';
     messages.forEach(addMessage);
     renderUsers(users);
@@ -977,6 +1015,7 @@
     if (s.by && reasonText[s.reason]) renderNowPlaying(`${reasonText[s.reason]} — ${s.by}`);
   });
   socket.on('users', renderUsers);
+  socket.on('room:name', ({ name }) => renderRoomName(name));
   socket.on('chat', (m) => {
     addMessage(m);
     if (!m.system && m.uid !== myUid && chatCollapsed()) setChatBadge(chatBadgeCount + 1);
